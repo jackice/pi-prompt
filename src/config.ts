@@ -41,6 +41,7 @@ export interface PromptConfig {
   icons: IconMode;
   prefix: string;
   brand: { text: string };
+  sessionTitle: { autoName: boolean };
   footerMode: FooterMode;
   segments: { left: SegmentId[]; right: SegmentId[] };
   metaSegments: SegmentId[];
@@ -79,6 +80,7 @@ const NATIVE_BASE: PromptConfig = {
   icons: "unicode",
   prefix: "╰─ ",
   brand: { text: "φ" },
+  sessionTitle: { autoName: true },
   footerMode: "native",
   segments: { left: ["brand", "model"], right: ["token_rate"] },
   metaSegments: [],
@@ -197,6 +199,11 @@ function mergeBase(footerMode: FooterMode, raw: Record<string, unknown>, errors:
     isRecord(value) ? { ...fallback, ...value } : fallback;
 
   config.enabled = asBoolean(raw.enabled, "enabled", errors, config.enabled);
+  if (isRecord(raw.sessionTitle)) {
+    config.sessionTitle.autoName = asBoolean(raw.sessionTitle.autoName, "sessionTitle.autoName", errors, config.sessionTitle.autoName);
+  } else if (raw.sessionTitle !== undefined) {
+    errors.push("sessionTitle 必须是对象");
+  }
   if (raw.shape !== undefined) {
     if (raw.shape === "band" || raw.shape === "native" || raw.shape === "borderless") config.shape = raw.shape;
     else errors.push("shape 必须是 band|native|borderless");

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Name an unnamed session from the first eligible input received by an idle Pi TUI. The title uses Pi's native name API and requires no model request. Set `sessionTitle.autoName` to `false` to disable it.
+- Preserve manual names visible in the current Pi instance. Input acceptance and cross-process name changes follow Pi's native behavior.
+
 ## 0.2.2
 
 - Show only Pi's native session name in the right-aligned title. Unnamed sessions and names that are empty after cleaning leave the right side blank instead of falling back to the working directory or the brand text.

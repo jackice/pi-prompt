@@ -1,13 +1,16 @@
-import { hostname } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
 
-import type { KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionContext, type InputEvent, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { fromPiTheme, layoutSegmentBar, plainTheme, sanitizeLine, truncate } from "@jackice/pi-ui";
 
 import { BandEditor } from "../src/composer/native-editor.ts";
 import { defaultConfig } from "../src/config.ts";
+import { createExtension } from "../src/integration/pi.ts";
 import { buildBandSegments } from "../src/segments.ts";
-import { sessionTitleText } from "../src/session-title.ts";
+import { deriveSessionTitle, sessionTitleText } from "../src/session-title.ts";
 import { createFacts, type PromptFacts } from "../src/status/facts.ts";
 import { formatTokens } from "../src/status/usage.ts";
 
@@ -172,4 +175,67 @@ for (const titleCase of titleCases) {
   console.log(
     `title path delta (${titleCase.label}): ${delta.toFixed(4)}ms cap=${cap.toFixed(4)}ms ${delta <= cap ? "PASS" : "FAIL"}`,
   );
+  if (delta > cap) process.exitCode = 1;
+}
+
+const representative = "请帮我修复登录接口 Bug\n".padEnd(4096, "x");
+const oversized = [1, 10].map((mib) => `Fix the login bug\n${"x".repeat(mib * 1024 * 1024)}`);
+const generatorP95 = measureRounds("title generator (4096 code units)", () => deriveSessionTitle(representative));
+const oversizeP95 = oversized.map((input, index) =>
+  measureRounds(`title generator (${index === 0 ? 1 : 10} MiB)`, () => deriveSessionTitle(input)));
+const oversizeGrowth = (oversizeP95[1] ?? 0) - (oversizeP95[0] ?? 0);
+const generatorPassed = generatorP95 <= 1 && oversizeGrowth <= 0.1;
+console.log(`title generator gates: p95=${generatorP95.toFixed(4)}ms growth=${oversizeGrowth.toFixed(4)}ms ${generatorPassed ? "PASS" : "FAIL"}`);
+if (!generatorPassed) process.exitCode = 1;
+
+const agentDir = mkdtempSync(join(tmpdir(), "pi-prompt-bench-"));
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = agentDir;
+try {
+  const cases = [
+    { label: "named", autoName: true, named: true, entries: 0 },
+    { label: "unnamed", autoName: true, named: false, entries: 0 },
+    { label: "disabled", autoName: false, named: false, entries: 0 },
+    { label: "unnamed, 10000 entries", autoName: true, named: false, entries: 10000 },
+  ];
+  for (const sample of cases) {
+    writeFileSync(join(agentDir, "pi-prompt.json"), JSON.stringify({ shape: "native", sessionTitle: { autoName: sample.autoName } }));
+    const manager = SessionManager.inMemory(agentDir);
+    if (sample.named) manager.appendSessionInfo("Existing title");
+    for (let index = 0; index < sample.entries; index++) manager.appendCustomEntry("bench", index);
+    const handlers = new Map<string, (event: InputEvent | undefined, ctx: ExtensionContext) => void>();
+    const api = {
+      on: (event: string, handler: (event: InputEvent | undefined, ctx: ExtensionContext) => void) => handlers.set(event, handler),
+      getSessionName: () => manager.getSessionName(),
+      registerCommand: () => {},
+    } as unknown as ExtensionAPI;
+    const ctx = {
+      mode: "tui",
+      cwd: agentDir,
+      isIdle: () => true,
+      ui: { theme, getEditorComponent: () => undefined },
+      sessionManager: {
+        getSessionId: () => manager.getSessionId(),
+        getSessionName: () => manager.getSessionName(),
+        getSessionFile: () => join(agentDir, "test.jsonl"),
+        getEntries: () => manager.getEntries(),
+      },
+      getContextUsage: () => undefined,
+    } as unknown as ExtensionContext;
+    createExtension(api);
+    handlers.get("session_start")?.(undefined, ctx);
+    const event: InputEvent = { type: "input", source: "interactive", text: "hello" };
+    const handler = handlers.get("input");
+    if (!handler) throw new Error("Input benchmark requires the registered handler");
+    measureRounds(`title input (${sample.label})`, () => handler(event, ctx));
+    handlers.get("session_shutdown")?.(undefined, ctx);
+  }
+
+  const persistent = SessionManager.create(agentDir, agentDir);
+  persistent.appendMessage({ role: "user", content: [{ type: "text", text: "hello" }], timestamp: Date.now() });
+  measureRounds("native session name append (disk)", () => persistent.appendSessionInfo("Bench title"), { warmup: 50, iterations: 500 });
+} finally {
+  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  rmSync(agentDir, { recursive: true, force: true });
 }

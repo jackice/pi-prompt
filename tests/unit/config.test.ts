@@ -3,6 +3,18 @@ import { describe, expect, it } from "vitest";
 import { defaultConfig, resolveConfig, usesGit } from "../../src/config.ts";
 
 describe("config", () => {
+  it("旧配置和缺省字段启用自动命名，接受显式 true/false", () => {
+    expect(resolveConfig({}).config.sessionTitle.autoName).toBe(true);
+    expect(resolveConfig({ sessionTitle: {} }).config.sessionTitle.autoName).toBe(true);
+    expect(resolveConfig({ sessionTitle: { autoName: true } }).config.sessionTitle.autoName).toBe(true);
+    expect(resolveConfig({ sessionTitle: { autoName: false } }).config.sessionTitle.autoName).toBe(false);
+  });
+
+  it.each([null, [], true, { autoName: "false" }, { autoName: null }])("拒绝无效的 sessionTitle %j", (sessionTitle) => {
+    const { hardError, errors } = resolveConfig({ sessionTitle });
+    expect(hardError).toBe(true);
+    expect(errors[0]).toContain("sessionTitle");
+  });
   it("native 默认只启用紧凑分段", () => {
     const config = defaultConfig("native");
     expect(config.shape).toBe("band");

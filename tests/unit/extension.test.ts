@@ -1,12 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ExtensionAPI, ExtensionContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InputEvent, KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { displayWidth } from "@jackice/pi-ui";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BandEditor } from "../../src/composer/native-editor.ts";
 import { createExtension } from "../../src/integration/pi.ts";
@@ -20,11 +20,12 @@ interface Session {
   factory(): EditorFactory | undefined;
 }
 
-function createSession(cwd: string, id: string, name?: string): Session {
+function createSession(cwd: string, id: string, name?: string, options: { mode?: string; persist?: boolean; idle?: boolean } = {}): Session {
   const holder = { value: name };
   let factory: EditorFactory | undefined;
   const ctx = {
-    mode: "tui",
+    mode: options.mode ?? "tui",
+    isIdle: () => options.idle ?? true,
     cwd,
     model: undefined,
     ui: {
@@ -41,6 +42,7 @@ function createSession(cwd: string, id: string, name?: string): Session {
     },
     sessionManager: {
       getSessionId: () => id,
+      getSessionFile: () => options.persist === false ? undefined : join(cwd, `${id}.jsonl`),
       getSessionName: () => holder.value,
       getEntries: () => [],
     },
@@ -51,6 +53,8 @@ function createSession(cwd: string, id: string, name?: string): Session {
 
 function createApi() {
   const handlers = new Map<string, Handler>();
+  let active: ExtensionContext | undefined;
+  const writes: Array<{ id: string; title: string }> = [];
   const pi = {
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
@@ -59,11 +63,17 @@ function createApi() {
     registerCommand: () => {},
     exec: async () => ({ stdout: "", code: 0 }),
     getThinkingLevel: () => "high",
+    getSessionName: () => active?.sessionManager.getSessionName(),
+    setSessionName: vi.fn((title: string) => {
+      if (active) writes.push({ id: active.sessionManager.getSessionId(), title });
+    }),
   } as unknown as ExtensionAPI;
-  const emit = (event: string, payload: unknown, ctx: ExtensionContext): void => {
-    handlers.get(event)?.(payload, ctx);
+  const emit = (event: string, payload: unknown, ctx: ExtensionContext): unknown => {
+    if (event === "session_start") active = ctx;
+    if (event === "session_shutdown") active = undefined;
+    return handlers.get(event)?.(payload, ctx);
   };
-  return { pi, emit };
+  return { pi, emit, writes };
 }
 
 const tui = {
@@ -152,6 +162,20 @@ describe("PromptExtension 标题", () => {
     expect(stripTerminalSequences(rows(current)[0] ?? "").trim()).toBe("任务乙");
   });
 
+  it("重新打开同一会话后，旧 manager 的消息刷新不覆盖当前标题", () => {
+    const previous = createSession(cwd, "reopened", "先前名称");
+    const current = createSession(cwd, "reopened", "当前名称");
+    const emit = start(previous);
+    emit("session_shutdown", { type: "session_shutdown" }, previous.ctx);
+    emit("session_start", { type: "session_start", reason: "resume" }, current.ctx);
+    emit("message_end", { type: "message_end" }, previous.ctx);
+    expect(stripTerminalSequences(rows(current)[0] ?? "").trim()).toBe("当前名称");
+
+    current.name.value = "当前会话的新名称";
+    emit("message_end", { type: "message_end" }, current.ctx);
+    expect(stripTerminalSequences(rows(current)[0] ?? "").trim()).toBe("当前会话的新名称");
+  });
+
   it("会话内改名为当前 manager 的值，不采用事件载荷", () => {
     const session = createSession(cwd, "s5", "任务甲");
     const emit = start(session);
@@ -166,5 +190,110 @@ describe("PromptExtension 标题", () => {
     session.name.value = undefined;
     emit("session_info_changed", { type: "session_info_changed", name: undefined }, session.ctx);
     expect(rows(session)[0]).toBe("");
+  });
+});
+
+describe("自动命名", () => {
+  const task = "请帮我修复登录接口";
+  const input = (text = task, overrides: Partial<InputEvent> = {}): InputEvent => ({ type: "input", text, source: "interactive", ...overrides });
+  const config = (value: unknown) => writeFileSync(join(agentDir, "pi-prompt.json"), JSON.stringify(value));
+
+  function launch(session: Session) {
+    const host = createApi();
+    createExtension(host.pi);
+    host.emit("session_start", {}, session.ctx);
+    return host;
+  }
+
+  it("首个有效任务只写目标会话一次，即使 setter 同步重入且名称尚不可读", () => {
+    const session = createSession(cwd, "s1");
+    const { pi, emit, writes } = launch(session);
+    const event = input();
+    const setter = pi.setSessionName;
+    vi.mocked(setter).mockImplementationOnce((title) => {
+      emit("input", event, session.ctx);
+      writes.push({ id: session.ctx.sessionManager.getSessionId(), title });
+    });
+    expect(emit("input", input("hello"), session.ctx)).toBeUndefined();
+    expect(emit("input", event, session.ctx)).toBeUndefined();
+    expect(event.text).toBe(task);
+    emit("input", input("Review the follow-up task"), session.ctx);
+    expect(setter).toHaveBeenCalledTimes(1);
+    expect(writes).toEqual([{ id: "s1", title: "修复登录接口" }]);
+  });
+
+  it("跳过注入、RPC、排队、命令和无说明的图片", () => {
+    const session = createSession(cwd, "s2");
+    const { pi, emit } = launch(session);
+    for (const event of [input(task, { source: "extension" }), input(task, { source: "rpc" }),
+      input(task, { streamingBehavior: "steer" }), input(task, { streamingBehavior: "followUp" }),
+      input(" /model"), input("!ls"), input("", { images: [{ type: "image", mimeType: "image/png", data: "" }] })]) {
+      expect(emit("input", event, session.ctx)).toBeUndefined();
+    }
+    expect(pi.setSessionName).not.toHaveBeenCalled();
+    emit("input", input(), session.ctx);
+    expect(pi.setSessionName).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ mode: "rpc" }, { persist: false }, { idle: false }])("跳过不符合资格的会话 %j", (options) => {
+    const session = createSession(cwd, "s3", undefined, options);
+    const { pi, emit } = launch(session);
+    emit("input", input(), session.ctx);
+    expect(pi.setSessionName).not.toHaveBeenCalled();
+  });
+
+  it("保护原生手动名称，观察到清空后仍抑制当前运行实例", () => {
+    const session = createSession(cwd, "s4", "手动名称");
+    const { pi, emit } = launch(session);
+    emit("input", input(), session.ctx);
+    session.name.value = undefined;
+    emit("session_info_changed", { name: undefined }, session.ctx);
+    emit("input", input(), session.ctx);
+    expect(pi.setSessionName).not.toHaveBeenCalled();
+    expect(rows(session)[0]).toBe("");
+  });
+
+  it("切换及重新打开同 ID 时隔离旧输入和名称通知", () => {
+    const previous = createSession(cwd, "same");
+    const current = createSession(cwd, "same");
+    const { emit, writes } = launch(previous);
+    emit("input", input("Review the previous task"), previous.ctx);
+    emit("session_shutdown", {}, previous.ctx);
+    emit("input", input(), previous.ctx);
+    emit("session_start", {}, current.ctx);
+    emit("session_info_changed", { name: undefined }, previous.ctx);
+    emit("input", input("Ignore stale input"), previous.ctx);
+    emit("input", input(), current.ctx);
+    expect(writes).toEqual([{ id: "same", title: "Review the previous task" }, { id: "same", title: "修复登录接口" }]);
+  });
+
+  it("setter 失败后继续传递输入并且本次打开不重试", () => {
+    const session = createSession(cwd, "s5");
+    const { pi, emit } = launch(session);
+    vi.mocked(pi.setSessionName).mockImplementationOnce(() => { throw new Error("write failed"); });
+    expect(emit("input", input(), session.ctx)).toBeUndefined();
+    emit("input", input("Another task"), session.ctx);
+    expect(pi.setSessionName).toHaveBeenCalledTimes(1);
+  });
+
+  it("禁用插件时不命名", () => {
+    config({ enabled: false });
+    const session = createSession(cwd, "s6");
+    const { pi, emit } = launch(session);
+    emit("input", input(), session.ctx);
+    expect(pi.setSessionName).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("非法配置保留上次有效的 autoName=%s", (autoName) => {
+    config({ sessionTitle: { autoName }, shape: "native" });
+    const previous = createSession(cwd, "s7");
+    const current = createSession(cwd, "s8");
+    const { pi, emit } = launch(previous);
+    config({ sessionTitle: { autoName: "invalid" } });
+    emit("session_shutdown", {}, previous.ctx);
+    emit("session_start", {}, current.ctx);
+    emit("input", input(), current.ctx);
+    expect(pi.setSessionName).toHaveBeenCalledTimes(autoName ? 1 : 0);
+    expect(current.factory()).toBeUndefined();
   });
 });

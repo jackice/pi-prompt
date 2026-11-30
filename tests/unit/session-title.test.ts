@@ -3,9 +3,53 @@ import { describe, expect, it } from "vitest";
 
 import {
   cleanSessionTitle,
+  deriveSessionTitle,
   fitTitleColumns,
   sessionTitleText,
 } from "../../src/session-title.ts";
+
+describe("deriveSessionTitle", () => {
+  it.each(["你好！", "ok", "/model", "!ls", "https://example.com", "src/build.ts", "ls -la", "123", "[\"only JSON\"]", "\u0000"])("跳过非任务 %j", (text) => {
+    expect(deriveSessionTitle(text)).toBeUndefined();
+  });
+
+  it.each([
+    ["请帮我修复登录接口 Bug", "修复登录接口 Bug"],
+    ["你好，请帮我修复登录 Bug", "修复登录 Bug"],
+    ["Please review the auth module", "review the auth module"],
+    ["Fix login without changing API", "Fix login without changing API"],
+    ["Make the parser faster", "Make the parser faster"],
+    ["```ts\nconst a = 1;\n```\n[ERROR] Build failed\nFix the build", "Fix the build"],
+    ["\u001b[31m修复\u001b[0m\t登录\u202e", "修复 登录"],
+  ])("从 %j 得到 %j", (input, title) => {
+    expect(deriveSessionTitle(input)).toBe(title);
+  });
+
+  it.each([
+    "-----BEGIN PRIVATE KEY-----",
+    "Authorization: Bearer synthetic",
+    '{"api_key":"synthetic"}',
+    "密码＝synthetic",
+    "password=synthetic",
+    "https://user:synthetic@example.com",
+  ])("跳过含明显凭证的输入，包括候选之后 (%j)", (secret) => {
+    expect(deriveSessionTitle(`Fix the build\n${secret}`)).toBeUndefined();
+  });
+
+  it("只从 4096 个 UTF-16 单元内的完整行选标题", () => {
+    expect(deriveSessionTitle("Fix the build" + "x".repeat(4096))).toBeUndefined();
+    expect(deriveSessionTitle(`Fix the build\n${"x".repeat(10 * 1024 * 1024)}`)).toBe("Fix the build");
+    expect(deriveSessionTitle(`Fix the build\npassword=${"x".repeat(1024 * 1024)}`)).toBeUndefined();
+    expect(deriveSessionTitle("~~~sh\nFix the build")).toBeUndefined();
+    expect(deriveSessionTitle("\u001b]0;Fix the build")).toBeUndefined();
+  });
+
+  it("在 48 列内保留完整字素且清理孤立 surrogate", () => {
+    const title = deriveSessionTitle(`\ud800a${"👩‍💻".repeat(30)}`);
+    expect(title).toBe(`a${"👩‍💻".repeat(23)}…`);
+    expect(displayWidth(title ?? "")).toBe(48);
+  });
+});
 
 describe("cleanSessionTitle", () => {
   it("无名、空白名与纯控制字符返回空串", () => {
@@ -38,6 +82,14 @@ describe("cleanSessionTitle", () => {
     expect(cleanSessionTitle("修复\r\n登录")).toBe("修复 登录");
     expect(cleanSessionTitle("修复\u2028登录\u0085接口")).toBe("修复 登录 接口");
     expect(cleanSessionTitle("Fix\tBug")).toBe("Fix Bug");
+  });
+
+  it("保留终端控制串的正确终止边界，不显示载荷", () => {
+    expect(cleanSessionTitle("任务甲\u001bP前段\u0007后段\u001b\\完成")).toBe("任务甲完成");
+    expect(cleanSessionTitle("任务甲\u009f前段\u0007后段")).toBe("任务甲");
+    expect(cleanSessionTitle("修复\u001b[38;\n5;196m登录")).toBe("修复登录");
+    expect(cleanSessionTitle("任务甲\u001b[")).toBe("任务甲");
+    expect(cleanSessionTitle("任务甲\u001b(")).toBe("任务甲");
   });
 
   it("删除双向控制字符并保留零宽连接符与组合字符", () => {

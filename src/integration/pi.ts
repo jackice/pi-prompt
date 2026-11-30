@@ -6,6 +6,7 @@ import {
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionContext,
+  type InputEvent,
   type KeybindingsManager,
   type ReadonlyFooterDataProvider,
   type Theme,
@@ -23,7 +24,7 @@ import {
 } from "../config.ts";
 import { BandEditor } from "../composer/native-editor.ts";
 import { buildBandSegments } from "../segments.ts";
-import { sessionTitleText } from "../session-title.ts";
+import { deriveSessionTitle, sessionTitleText } from "../session-title.ts";
 import { GitProvider, toGitFacts, type GitExec, type GitStatus } from "../status/git.ts";
 import type { ContextFacts, PromptFacts, UsageFacts } from "../status/facts.ts";
 import { RenderScheduler } from "../status/scheduler.ts";
@@ -38,6 +39,8 @@ const CONFIG_FILE = "pi-prompt.json";
 
 interface Runtime {
   ctx: ExtensionContext;
+  sessionId: string;
+  autoTitleSuppressed: boolean;
   store: PromptStore;
   scheduler: RenderScheduler;
   config: PromptConfig;
@@ -83,11 +86,14 @@ export class PromptExtension {
   register(): void {
     this.pi.on("session_start", (_event, ctx) => this.start(ctx));
     this.pi.on("session_shutdown", () => this.stop());
-    this.pi.on("session_info_changed", (_event, ctx) => {
+    this.pi.on("input", (event, ctx) => this.maybeNameSession(event, ctx));
+    this.pi.on("session_info_changed", (event, ctx) => {
       const runtime = this.runtime;
-      if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      if (!runtime || !sameSession(ctx, runtime.ctx) || ctx.sessionManager.getSessionId() !== runtime.sessionId) return;
+      const name = ctx.sessionManager.getSessionName();
+      if (!event.name?.trim() && !name?.trim()) runtime.autoTitleSuppressed = true;
       runtime.store.update({
-        session: { ...runtime.store.get().session, name: runtime.ctx.sessionManager.getSessionName() },
+        session: { ...runtime.store.get().session, name },
       });
       runtime.scheduler.requestNow();
     });
@@ -203,6 +209,8 @@ export class PromptExtension {
 
     const runtime: Runtime = {
       ctx,
+      sessionId: ctx.sessionManager.getSessionId(),
+      autoTitleSuppressed: false,
       store: new PromptStore(ctx.cwd, 1),
       scheduler: new RenderScheduler(() => this.runtime?.tui?.requestRender()),
       config: this.config,
@@ -328,6 +336,7 @@ export class PromptExtension {
   }
 
   private refreshData(ctx: ExtensionContext, runtime: Runtime): void {
+    if (!sameSession(ctx, runtime.ctx)) return;
     const facts = runtime.store.get();
     const model = ctx.model
       ? {
@@ -347,6 +356,26 @@ export class PromptExtension {
       usage: this.readUsage(ctx, facts),
       context: this.readContext(ctx),
     });
+  }
+
+  private maybeNameSession(event: InputEvent, ctx: ExtensionContext): void {
+    const runtime = this.runtime;
+    if (!runtime?.config.sessionTitle.autoName || runtime.autoTitleSuppressed) return;
+    if (event.source !== "interactive" || event.streamingBehavior) return;
+
+    try {
+      if (!sameSession(ctx, runtime.ctx) || ctx.sessionManager.getSessionId() !== runtime.sessionId) return;
+      if (ctx.mode !== "tui" || !ctx.isIdle() || !ctx.sessionManager.getSessionFile()) return;
+      if (this.pi.getSessionName()?.trim()) return;
+      const title = deriveSessionTitle(event.text);
+      if (!title || this.runtime !== runtime || ctx.sessionManager.getSessionId() !== runtime.sessionId) return;
+      if (this.pi.getSessionName()?.trim()) return;
+
+      runtime.autoTitleSuppressed = true;
+      this.pi.setSessionName(title);
+    } catch {
+      // Naming is optional for this input. Keep the host's input chain running.
+    }
   }
 
   private readUsage(ctx: ExtensionContext, previous: PromptFacts): UsageFacts | undefined {
@@ -554,7 +583,7 @@ function safeHostname(): string | undefined {
 /** 延迟到达的事件必须属于当前活动会话，旧上下文直接退出。 */
 function sameSession(ctx: ExtensionContext, current: ExtensionContext): boolean {
   try {
-    return ctx.sessionManager.getSessionId() === current.sessionManager.getSessionId();
+    return ctx.sessionManager === current.sessionManager;
   } catch {
     return false;
   }

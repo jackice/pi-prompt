@@ -9,7 +9,7 @@ Working…                                                     Session title
 ```
 
 - The example uses `footerMode: "none"`. The session title stays right-aligned when idle and during activity. Native activity appears on the left and takes priority in narrow terminals.
-- Only Pi's own session name is shown. An unnamed session, or a name that is empty after cleaning, leaves the right side empty: no working directory, brand text, or placeholder. pi-prompt never writes a session name.
+- Only Pi's native session name is shown. The right side stays empty until the session has a displayable name.
 - `footerMode: "native"` is the default. Pi's own footer follows the input with no fixed blank row between them.
 - The editor still handles the cursor, autocomplete, history, undo, paste, attachments, IME, and mouse input.
 
@@ -45,6 +45,7 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
   "icons": "unicode",
   "prefix": "╰─ ",
   "brand": { "text": "φ" },
+  "sessionTitle": { "autoName": true },
   "footerMode": "native",
   "segments": {
     "left": ["brand", "model"],
@@ -70,6 +71,14 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
 - `segments.left` and `segments.right` select the main status band's fields. With `footerMode: "none"`, `metaSegments` merges fields into that band, and `detailSegments` puts fields on a separate line above the input. The detail line is omitted when none of its fields can be displayed. A field appears once: explicitly placed main-band fields take priority, then detail fields, then metadata.
 - With `icons=ascii`, the prefix and brand must be ASCII; separators and the gauge use ASCII glyphs.
 - The Git provider starts only when a `git` segment is in use or `git.enabled` is `true`.
+
+### Session names
+
+The first eligible task received by an idle Pi TUI can set a short native session name. pi-prompt extracts a line locally and uses no model requests or extra tokens. Greetings, commands, queued inputs, extension and RPC inputs, and `--no-session` are skipped. A TUI startup prompt can qualify when Pi reports it as interactive. An earlier input hook can change the text used for the title.
+
+An existing name visible to the active Pi instance takes priority. Use `/name <name>` to override an automatic name. Name changes through the selector or another Pi process follow Pi's own behavior. A title may be set before an input is accepted or saved. When a new session is saved, its native name is available in the session selector and terminal title.
+
+The title is limited to 48 terminal columns. Common credential patterns are excluded within the inspected input window. Other input text can become a saved title. Set `"sessionTitle": { "autoName": false }` and reload or restart Pi to disable future automatic naming. Existing names remain available.
 
 ### Upgrading from 0.1.x
 
