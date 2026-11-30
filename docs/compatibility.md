@@ -1,6 +1,64 @@
 # 兼容性与动态探针
 
-## 0. 0.2.0 堆叠输入区
+## 0. 0.2.2 空标题与依赖升级
+
+### 0.1 环境与依赖解析
+
+| 项 | 值 |
+|---|---|
+| Pi | 1.7.0（`devDependencies` 精确锁定，实测包路径 `node_modules/@earendil-works/pi-coding-agent`） |
+| `@earendil-works/pi-tui` | 1.7.0（同上，锁文件解析） |
+| `@jackice/pi-ui` | 0.9.0（运行依赖精确锁定；`latest` 仍指向 0.4.2，`next` 为 0.9.0） |
+| Node / npm | v25.9.0 / 11.15.0 |
+| 锁文件 | `package-lock.json` SHA-256 `6a9041a66800dc28da2ab7681e5566a4ec02a0ea2c8311e0fc4b6d079b1c0e7d` |
+| 隔离依赖树 | 基线与候选各在临时检出中 `npm ci`，`npm ls --all` 输出一致 |
+| 平台 | macOS arm64，tmux + Ghostty PTY |
+
+基线为 `5e9006a07d7d177098336aaf031f35929a8097e6` 的源码副本，候选为本次改动（门禁与 PTY 验收在提交前的工作树上执行；提交 SHA 由后续 `docs:` 提交补记）；两者使用同一锁文件与同一依赖树，生产验收通过实际包路径与版本核验，未使用全局包或工作区软链接。
+
+### 0.2 门禁
+
+| 项 | 基线 | 候选 |
+|---|---|---|
+| `npm run typecheck` | 通过 | 通过 |
+| `npm test` | 7 文件 / 75 用例通过 | 9 文件 / 91 用例通过 |
+| `npm run bench`（既有 3 场景，2 轮） | 状态带 p95 0.022–0.025、紧凑 0.010–0.013、`BandEditor.render` 0.013–0.018 ms | 状态带 p95 0.023–0.025、紧凑 0.013、`BandEditor.render` 0.018–0.021 ms |
+| `git diff --check` | — | 无输出 |
+| `npm pack --dry-run` | — | 24 个文件 / 201 kB 解包，包含 `src/session-title.ts`，不含 `tests`/`scripts`/`node_modules` |
+
+新增标题路径测量见 [性能记录 §0](performance.md)。
+
+### 0.3 标题行为（U01–U04）
+
+| ID | 输入 | 结果 |
+|---|---|---|
+| U01 | 无名、空白名、仅含控制字符的名称 | 右侧为空；无目录、品牌、占位文本或颜色转义；状态行与输入行保持 |
+| U02 | 宽度 1/2/20/40/80/120/200；中文、`e´`、`👩‍💻`、长名称；CSI/OSC/未闭合序列 | 行宽不超过输入宽度；组合字符与 ZWJ 整簇保留或整簇省略；控制序列不进入标题 |
+| U03 | band、borderless、native、禁用、非 TUI、第三方编辑器占用、多行草稿、滚动、补全 | 各形态正确；baseline 与候选逐行对比只差异 heading 行（基线显示 cwd，候选为空） |
+| U04 | `/name 任务甲` → `/new` → 提交任务 → `/resume` 选择任务甲 | 依次显示任务甲、空、空（提交任务后仍为空）、任务甲 |
+
+U03 对比方法：同一 tmux 尺寸（120×30 / 100×24）、同一 mock provider 与隔离 agent 目录，分别加载基线与候选入口，逐行 `diff` 捕获结果。除 heading 行与扩展路径行外无差异：多行草稿 gutter、`↑N ↓M` 滚动行、补全缩进、borderless `❯`、native 上下边框均一致。
+
+### 0.4 U04 操作记录
+
+| 项 | 值 |
+|---|---|
+| 启动 | `PI_CODING_AGENT_DIR=/tmp/pp-tui/agent node_modules/.bin/pi --no-extensions -e <candidate>/index.ts --session-dir /tmp/pp-tui/sessions --provider mock --model mock-1 --no-skills --no-prompt-templates --no-context-files` |
+| 测试模型 | 本机 `127.0.0.1:8787` 的 OpenAI 兼容 mock，固定回复，无外部请求 |
+| 会话目录 | `/tmp/pp-tui/sessions`，两个会话 |
+| 名称条目 | 已命名会话 `session_info` = 1（来自 `/name 任务甲`）；未命名会话 = 0 |
+| 结论 | 扩展未写入任何名称；恢复到无名称会话时右侧为空 |
+
+### 0.5 未运行
+
+| 项 | 状态 | 原因 |
+|---|---|---|
+| 真实鼠标点击/拖选位置 | NOT RUN | tmux 无法注入宿主鼠标事件；`handleMouse` 与 frame 映射本次未改动，`tests/unit/band-editor.test.ts` 的坐标用例保持通过 |
+| 真实 CJK IME 候选框 | NOT RUN | 无图形输入法自动化；宽字符与组合字符由 U02 单测覆盖 |
+| 真实宿主延迟 `session_info_changed` 注入 | NOT RUN | 宿主无公开注入入口；由 `tests/unit/extension.test.ts` 用旧上下文事件验证零更新，真实 switch/resume 无串扰 |
+| 自动命名（第 4–7 节） | BLOCKED | Pi 1.7.0 公开契约仍无法把已接受并持久化的交互输入关联到稳定输入 ID，也未提供条件写入与清空通知；见规范第 5 节 |
+
+### 0.6 0.2.0 堆叠输入区（历史）
 
 Pi 1.6.0、macOS arm64、隔离配置，使用 tmux 全屏 120×26、48×26、36×26 和 80×4。测试模型只连接本机临时 HTTP 服务，未使用外部模型。
 

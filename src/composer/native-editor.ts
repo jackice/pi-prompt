@@ -4,7 +4,7 @@ import { CURSOR_MARKER, type EditorTheme, type TuiMouseEvent, type TuiMouseEvent
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 
 export interface BandEditorSource {
-  renderTitle(): string;
+  renderTitle(columns: number): string;
   renderBands(width: number): { status: string; detail?: string | undefined };
   prefix(): string;
   ascii(): boolean;
@@ -46,8 +46,9 @@ export class BandEditor extends CustomEditor {
     this.workingStatus = indicator;
   }
 
-  private renderHeading(title: string, width: number): string {
-    return alignHeading(this.workingStatus?.renderInBorder(width) ?? "", title, width);
+  private renderHeading(width: number): string {
+    const status = this.workingStatus?.renderInBorder(width) ?? "";
+    return alignHeading(status, (columns) => this.source.renderTitle(columns), width);
   }
 
   protected override renderTopBorder(width: number, hiddenLineCount: number): string {
@@ -103,7 +104,7 @@ export class BandEditor extends CustomEditor {
     let status: string;
     let detail: string | undefined;
     try {
-      heading = this.renderHeading(this.source.renderTitle(), width);
+      heading = this.renderHeading(width);
       ({ status, detail } = this.source.renderBands(width));
     } catch {
       return super.render(width);

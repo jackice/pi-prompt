@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- Show only Pi's native session name in the right-aligned title. Unnamed sessions and names that are empty after cleaning leave the right side blank instead of falling back to the working directory or the brand text.
+- Clean the title locally: terminal escape sequences (CSI, OSC, DCS, SOS, PM, APC, including unclosed ones), C0/C1 control characters, and bidi control characters are removed, while zero-width joiners, variation selectors, and combining marks survive. Titles are truncated by grapheme cluster to the free columns before coloring, with the ellipsis counted.
+- Re-read the name from the current session manager on start, switch, and resume, and ignore delayed `session_info_changed` events from a previous session.
+- Require Pi 1.7.0 for development and `@jackice/pi-ui` 0.9.0 at runtime.
+- Automatic session naming remains unavailable: the Pi 1.7.0 contract still cannot tie an accepted, persisted interactive message to a stable input ID.
+
 ## 0.2.1
 
 - Keep the session title or working directory right-aligned when idle. Activity stays on the left and takes priority in narrow terminals.

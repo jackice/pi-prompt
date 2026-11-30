@@ -11,7 +11,7 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { EditorComponent, EditorTheme, TUI } from "@earendil-works/pi-tui";
-import { fromPiTheme, layoutSegmentBar, sanitizeLine, type UiTheme } from "@jackice/pi-ui";
+import { fromPiTheme, layoutSegmentBar, type UiTheme } from "@jackice/pi-ui";
 
 import {
   defaultConfig,
@@ -22,7 +22,8 @@ import {
   type LoadedConfig,
 } from "../config.ts";
 import { BandEditor } from "../composer/native-editor.ts";
-import { buildBandSegments, homePath } from "../segments.ts";
+import { buildBandSegments } from "../segments.ts";
+import { sessionTitleText } from "../session-title.ts";
 import { GitProvider, toGitFacts, type GitExec, type GitStatus } from "../status/git.ts";
 import type { ContextFacts, PromptFacts, UsageFacts } from "../status/facts.ts";
 import { RenderScheduler } from "../status/scheduler.ts";
@@ -82,11 +83,11 @@ export class PromptExtension {
   register(): void {
     this.pi.on("session_start", (_event, ctx) => this.start(ctx));
     this.pi.on("session_shutdown", () => this.stop());
-    this.pi.on("session_info_changed", (event) => {
+    this.pi.on("session_info_changed", (_event, ctx) => {
       const runtime = this.runtime;
-      if (!runtime) return;
+      if (!runtime || !sameSession(ctx, runtime.ctx)) return;
       runtime.store.update({
-        session: { ...runtime.store.get().session, name: event.name },
+        session: { ...runtime.store.get().session, name: runtime.ctx.sessionManager.getSessionName() },
       });
       runtime.scheduler.requestNow();
     });
@@ -266,7 +267,7 @@ export class PromptExtension {
     const factory: EditorFactoryFn = (tui, editorTheme, keybindings) => {
       runtime.tui = tui;
       return new BandEditor(tui, editorTheme, keybindings, {
-        renderTitle: () => this.renderTitle(runtime),
+        renderTitle: (columns) => this.renderTitle(runtime, columns),
         renderBands: (width) => this.renderBands(runtime, width),
         prefix: () => runtime.config.shape === "borderless"
           ? (runtime.config.icons === "ascii" ? "> " : "❯ ")
@@ -405,12 +406,10 @@ export class PromptExtension {
     runtime.themeVersion++;
   }
 
-  private renderTitle(runtime: Runtime): string {
+  private renderTitle(runtime: Runtime, columns: number): string {
     this.ensureTheme(runtime);
-    const { name, cwd } = runtime.store.get().session;
-    const clean = (value: string): string => sanitizeLine(value).replace(/[\r\n]+/g, " ").trim();
-    const title = (name && clean(name)) || clean(homePath(cwd, process.env.HOME ?? process.env.USERPROFILE));
-    return runtime.uiTheme.fg("muted", title || runtime.config.brand.text);
+    const title = sessionTitleText(runtime.store.get().session.name, columns);
+    return title ? runtime.uiTheme.fg("muted", title) : "";
   }
 
   private renderBands(runtime: Runtime, width: number): { status: string; detail?: string | undefined } {
@@ -549,6 +548,15 @@ function safeHostname(): string | undefined {
     return osHostname() || undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** 延迟到达的事件必须属于当前活动会话，旧上下文直接退出。 */
+function sameSession(ctx: ExtensionContext, current: ExtensionContext): boolean {
+  try {
+    return ctx.sessionManager.getSessionId() === current.sessionManager.getSessionId();
+  } catch {
+    return false;
   }
 }
 

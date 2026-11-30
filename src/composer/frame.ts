@@ -33,14 +33,22 @@ export function choosePrefix(
   return undefined;
 }
 
-export function alignHeading(left: string, right: string, width: number): string {
+export type TitleProvider = (columns: number) => string;
+
+/**
+ * 右侧标题由提供者在着色前按可用列数自行裁剪；返回空串时只保留左侧。
+ * 提供者输出仍会防御性截断，保证整行不超宽。
+ */
+export function alignHeading(left: string, title: TitleProvider, width: number): string {
   const primary = truncate(left, width);
   const used = displayWidth(primary);
   const remaining = width - used;
   const gap = used > 0 ? 1 : 0;
-  if (!right || remaining <= gap) return primary;
-  const title = truncate(right, remaining - gap);
-  return (gap ? primary : "") + " ".repeat(remaining - displayWidth(title)) + title;
+  if (remaining <= gap) return primary;
+  const columns = remaining - gap;
+  const fitted = truncate(title(columns), columns);
+  if (!fitted) return primary;
+  return (gap ? primary : "") + " ".repeat(remaining - displayWidth(fitted)) + fitted;
 }
 
 export interface NativeCapture {

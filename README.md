@@ -8,7 +8,8 @@ Working…                                                     Session title
 ╰─ your input
 ```
 
-- The example uses `footerMode: "none"`. The session title (or working directory for unnamed sessions) stays right-aligned when idle and during activity. Native activity appears on the left and takes priority in narrow terminals.
+- The example uses `footerMode: "none"`. The session title stays right-aligned when idle and during activity. Native activity appears on the left and takes priority in narrow terminals.
+- Only Pi's own session name is shown. An unnamed session, or a name that is empty after cleaning, leaves the right side empty: no working directory, brand text, or placeholder. pi-prompt never writes a session name.
 - `footerMode: "native"` is the default. Pi's own footer follows the input with no fixed blank row between them.
 - The editor still handles the cursor, autocomplete, history, undo, paste, attachments, IME, and mouse input.
 
@@ -16,10 +17,10 @@ Working…                                                     Session title
 
 | Component | Verified version |
 |---|---|
-| Pi | 1.6.0 |
+| Pi | 1.7.0 |
 | Node | v25.9.0 |
-| `@jackice/pi-ui` | 0.5.0 |
-| Platform | macOS arm64 (Ghostty/tmux PTY smoke test) |
+| `@jackice/pi-ui` | 0.9.0 |
+| Platform | macOS arm64 (Ghostty/tmux PTY, 100×24 and 120×30) |
 
 The extension uses Pi's public editor hooks, native activity indicator, `setEditorComponent`, `getContextUsage`, and session APIs. Only `footerMode: "none"` calls `setFooter`, to install a zero-row component. No private fields, `Reflect`, deep imports, or monkey patching.
 
@@ -29,7 +30,7 @@ The extension uses Pi's public editor hooks, native activity indicator, `setEdit
 pi install npm:@jackice/pi-prompt
 ```
 
-`@jackice/pi-ui@^0.5.0` is a regular dependency so the Pi installer resolves it automatically. A peer dependency would not be installed by the Pi installer and would make the extension fail to load.
+`@jackice/pi-ui@0.9.0` is a pinned regular dependency so the Pi installer resolves it automatically. A peer dependency would not be installed by the Pi installer and would make the extension fail to load.
 
 ## Configuration
 
@@ -65,7 +66,7 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
 ```
 
 - `shape`: `band` and `borderless` use the same stacked layout with different input prefixes. `native` leaves the Pi editor unchanged; `footerMode` is independent.
-- `footerMode`: `native` keeps Pi's built-in footer and all its fields; `none` removes it. Set `none` to keep the input as the last row when no completion menu or other extension widget is open. After changing this setting, use `/reload` in Pi 1.6.0 or restart Pi.
+- `footerMode`: `native` keeps Pi's built-in footer and all its fields; `none` removes it. Set `none` to keep the input as the last row when no completion menu or other extension widget is open. After changing this setting, use `/reload` in Pi 1.7.0 or restart Pi.
 - `segments.left` and `segments.right` select the main status band's fields. With `footerMode: "none"`, `metaSegments` merges fields into that band, and `detailSegments` puts fields on a separate line above the input. The detail line is omitted when none of its fields can be displayed. A field appears once: explicitly placed main-band fields take priority, then detail fields, then metadata.
 - With `icons=ascii`, the prefix and brand must be ASCII; separators and the gauge use ASCII glyphs.
 - The Git provider starts only when a `git` segment is in use or `git.enabled` is `true`.
@@ -126,7 +127,8 @@ If you already placed a field in `segments`, remove it there to move it to the d
 
 ## Data semantics
 
-- **usage**: `session_file` scope. All persisted entries of the current session file across all branches, using the same five entry classes as the Pi 1.6.0 native footer (`usage`, assistant message, toolResult, `branch_summary`, and `compaction`). It is not an account total and not a current-branch total.
+- **title**: Pi's native session name only, read from the current session manager on start, switch, and resume. Terminal escape sequences (CSI, OSC, DCS, SOS, PM, APC, including unclosed ones), C0/C1 control characters, and bidi control characters are removed; line breaks become spaces. Zero-width joiners, variation selectors, and combining marks are preserved. The text is then truncated by grapheme cluster to the columns left of the activity indicator, with the ellipsis counted. An empty result leaves the right side blank and uncolored.
+- **usage**: `session_file` scope. All persisted entries of the current session file across all branches, using the same five entry classes as the Pi 1.7.0 native footer (`usage`, assistant message, toolResult, `branch_summary`, and `compaction`). It is not an account total and not a current-branch total.
 - **context**: only from `ctx.getContextUsage()`. Unknown is rendered as `?`; nothing is guessed.
 - **token_rate**: accumulated output tokens for the current response divided by monotonic time. Hidden when not trustworthy.
 - **git**: asynchronous `git --no-optional-locks status --porcelain=v2 -z --branch`, 2 s timeout, at most one child process plus one merged pending refresh. External changes are visible on the next event or `/prompt-ui refresh`.
@@ -143,6 +145,7 @@ If you already placed a field in `segments`, remove it there to move it to the d
 
 - With `footerMode: "none"`, the configured band is not a replica of the native footer. Use `native` for fields such as CH%, subscription status, and routed model/effort.
 - Real CJK IME, wide characters, and mouse selection still need manual Ghostty/tmux verification. PTY smoke tests cover normal input, multi-line drafts, scrolling, presets, reload, and narrow/wide resizes.
+- Automatic session naming is not part of 0.2.2. The Pi 1.7.0 public contract cannot attribute an accepted, persisted interactive message to a stable input ID, so it stays blocked; see [compatibility](docs/compatibility.md).
 - External Git changes do not trigger a refresh by themselves.
 - Legacy Powerline extras such as queue, stash, sticky bash, delayed send, and welcome are not implemented.
 
