@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Use `@jackice/pi-ui ^0.10.1` so Pi installations keep one UI copy.
+
 ## 0.3.0
 
 - Name an unnamed session from the first eligible input received by an idle Pi TUI. The title uses Pi's native name API and requires no model request. Set `sessionTitle.autoName` to `false` to disable it.
