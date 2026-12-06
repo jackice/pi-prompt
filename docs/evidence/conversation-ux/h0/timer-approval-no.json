@@ -1,0 +1,198 @@
+{
+  "scenario": "approval-no",
+  "width": 120,
+  "timer": "off",
+  "idleSeconds": 0,
+  "events": [
+    {
+      "ms": 229.697917,
+      "event": "agent_start"
+    },
+    {
+      "ms": 231.782833,
+      "event": "provider_request",
+      "request": 1
+    },
+    {
+      "ms": 233.074375,
+      "event": "tool_execution_start",
+      "toolName": "bash"
+    },
+    {
+      "ms": 234.061,
+      "event": "ui_prompt_start",
+      "kind": "confirm"
+    },
+    {
+      "ms": 1453.71425,
+      "event": "ui_prompt_end"
+    },
+    {
+      "ms": 1453.84725,
+      "event": "approval_answer",
+      "allowed": false
+    },
+    {
+      "ms": 1454.268333,
+      "event": "tool_execution_end",
+      "isError": true
+    },
+    {
+      "ms": 1455.194542,
+      "event": "turn_end",
+      "outcome": "completed",
+      "turnIndex": 0
+    },
+    {
+      "ms": 1455.702042,
+      "event": "provider_request",
+      "request": 2
+    },
+    {
+      "ms": 1456.081833,
+      "event": "turn_end",
+      "outcome": "completed",
+      "turnIndex": 1
+    },
+    {
+      "ms": 1456.165375,
+      "event": "agent_end"
+    },
+    {
+      "ms": 1456.519708,
+      "event": "agent_settled",
+      "aborted": false
+    }
+  ],
+  "frames": [
+    {
+      "label": "idle_before",
+      "eventsSeen": 0,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "                                                                                                            计时探针标题",
+        "φ > local 0% ────────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "0.0%/128k (auto)                                                                                                   local"
+      ]
+    },
+    {
+      "label": "waiting_for_confirmation",
+      "eventsSeen": 4,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        " TIMER_TEST_INPUT",
+        "",
+        "",
+        "",
+        " $ touch timer-approved",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "",
+        " TIMER_APPROVAL",
+        " 允许执行本地计时夹具？",
+        "",
+        " → Yes",
+        "   No",
+        "",
+        " ↑↓ navigate  enter select  escape/ctrl+c cancel",
+        "",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "/private<ROOT> • 计时探针标题",
+        "↓10 W622 CH0.0% 0.5%/128k (auto)                                                                                   local"
+      ]
+    },
+    {
+      "label": "settled",
+      "eventsSeen": 12,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        " TIMER_TEST_INPUT",
+        "",
+        "",
+        "",
+        " $ touch timer-approved",
+        "",
+        " TIMER_APPROVAL_DECLINED",
+        "",
+        " Took 1.2s",
+        "",
+        "",
+        " TIMER_DONE",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "                                                                                                            计时探针标题",
+        "φ > local 1% ━───────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "↓13 R622 W645 CH96.4% 0.5%/128k (auto)                                                                             local"
+      ]
+    }
+  ]
+}

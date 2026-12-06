@@ -1,0 +1,136 @@
+[
+  {
+    "id": "@jackice/pi-prompt@0.3.1",
+    "name": "@jackice/pi-prompt",
+    "version": "0.3.1",
+    "size": 80625,
+    "unpackedSize": 222158,
+    "shasum": "21c12cb3842c7abf58139eaeb06021dc18fadc3e",
+    "integrity": "sha512-+OCav6NDXoJm6z6WXZw4HSIOZHJLtrmf9LtkOfYgnNKuXAdGAskZLJWoXqK0+0t9t4u54sKg6dkVP1vgTlJC3Q==",
+    "filename": "jackice-pi-prompt-0.3.1.tgz",
+    "files": [
+      {
+        "path": "CHANGELOG.md",
+        "size": 4509,
+        "mode": 420
+      },
+      {
+        "path": "README.md",
+        "size": 10608,
+        "mode": 420
+      },
+      {
+        "path": "docs/compatibility.md",
+        "size": 13008,
+        "mode": 420
+      },
+      {
+        "path": "docs/footer-parity.md",
+        "size": 4787,
+        "mode": 420
+      },
+      {
+        "path": "docs/implementation-status.md",
+        "size": 6583,
+        "mode": 420
+      },
+      {
+        "path": "docs/migration.md",
+        "size": 3852,
+        "mode": 420
+      },
+      {
+        "path": "docs/performance.md",
+        "size": 4218,
+        "mode": 420
+      },
+      {
+        "path": "docs/pi-prompt-implementation-plan.md",
+        "size": 79847,
+        "mode": 420
+      },
+      {
+        "path": "docs/superpowers/plans/2026-11-25-inline-reserved-row.md",
+        "size": 11016,
+        "mode": 420
+      },
+      {
+        "path": "docs/superpowers/plans/2026-11-25-stacked-composer.md",
+        "size": 3170,
+        "mode": 420
+      },
+      {
+        "path": "docs/superpowers/specs/2026-11-25-stacked-composer-design.md",
+        "size": 1152,
+        "mode": 420
+      },
+      {
+        "path": "index.ts",
+        "size": 223,
+        "mode": 420
+      },
+      {
+        "path": "package.json",
+        "size": 1137,
+        "mode": 420
+      },
+      {
+        "path": "src/composer/frame.ts",
+        "size": 4665,
+        "mode": 420
+      },
+      {
+        "path": "src/composer/native-editor.ts",
+        "size": 5936,
+        "mode": 420
+      },
+      {
+        "path": "src/config.ts",
+        "size": 13326,
+        "mode": 420
+      },
+      {
+        "path": "src/integration/pi.ts",
+        "size": 24804,
+        "mode": 420
+      },
+      {
+        "path": "src/segments.ts",
+        "size": 10788,
+        "mode": 420
+      },
+      {
+        "path": "src/session-title.ts",
+        "size": 5385,
+        "mode": 420
+      },
+      {
+        "path": "src/status/facts.ts",
+        "size": 1809,
+        "mode": 420
+      },
+      {
+        "path": "src/status/git.ts",
+        "size": 5243,
+        "mode": 420
+      },
+      {
+        "path": "src/status/scheduler.ts",
+        "size": 932,
+        "mode": 420
+      },
+      {
+        "path": "src/status/store.ts",
+        "size": 1684,
+        "mode": 420
+      },
+      {
+        "path": "src/status/usage.ts",
+        "size": 3476,
+        "mode": 420
+      }
+    ],
+    "entryCount": 24,
+    "bundled": []
+  }
+]

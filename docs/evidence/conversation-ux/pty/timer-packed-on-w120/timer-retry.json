@@ -1,0 +1,182 @@
+{
+  "scenario": "retry",
+  "width": 120,
+  "timer": "on",
+  "idleSeconds": 0,
+  "events": [
+    {
+      "ms": 176.224459,
+      "event": "agent_start"
+    },
+    {
+      "ms": 178.132459,
+      "event": "provider_request",
+      "request": 1
+    },
+    {
+      "ms": 179.593084,
+      "event": "turn_end",
+      "outcome": "error",
+      "turnIndex": 0
+    },
+    {
+      "ms": 179.6825,
+      "event": "agent_end"
+    },
+    {
+      "ms": 1681.757875,
+      "event": "agent_start"
+    },
+    {
+      "ms": 1682.35625,
+      "event": "provider_request",
+      "request": 2
+    },
+    {
+      "ms": 1683.176334,
+      "event": "turn_end",
+      "outcome": "completed",
+      "turnIndex": 0
+    },
+    {
+      "ms": 1683.295375,
+      "event": "agent_end"
+    },
+    {
+      "ms": 1683.831459,
+      "event": "agent_settled",
+      "aborted": false
+    }
+  ],
+  "frames": [
+    {
+      "label": "idle_before",
+      "eventsSeen": 0,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "                                                                                                            计时探针标题",
+        "φ > local 0% ────────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "0.0%/128k (auto)                                                                                                   local"
+      ]
+    },
+    {
+      "label": "retry_countdown",
+      "eventsSeen": 4,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        " TIMER_TEST_INPUT",
+        "",
+        "",
+        " Error: 429 Too Many Requests",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "⠋ Retrying (1/1) in 2s... (escape to cancel) ◷ 0s                                                           计时探针标题",
+        "φ > local 0% ────────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "W622 CH0.0% 0.5%/128k (auto)                                                                                       local"
+      ]
+    },
+    {
+      "label": "settled",
+      "eventsSeen": 9,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        " TIMER_TEST_INPUT",
+        "",
+        "",
+        " Error: 429 Too Many Requests",
+        "",
+        " TIMER_DONE",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "◷ 1s                                                                                                        计时探针标题",
+        "φ > local 0% ────────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "↓3 R622 W622 CH100.0% 0.5%/128k (auto)                                                                             local"
+      ]
+    }
+  ]
+}

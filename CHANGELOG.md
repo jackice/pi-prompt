@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show an elapsed conversation timer beside native activity in `band` and `borderless`. It includes retry, compaction, approval and queue waits, freezes when the run settles, and can be disabled with `conversationTimer.enabled`.
+
 ## 0.3.1
 
 - Use `@jackice/pi-ui ^0.10.1` so Pi installations keep one UI copy.

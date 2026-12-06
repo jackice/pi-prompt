@@ -56,6 +56,8 @@ interface Runtime {
   git?: GitProvider | undefined;
   pollTimer?: NodeJS.Timeout | undefined;
   startedAt?: number | undefined;
+  conversation?: { startMono: number; frozenMs?: number } | undefined;
+  conversationInterval?: NodeJS.Timeout | undefined;
   lastRateAt: number;
 }
 
@@ -109,9 +111,16 @@ export class PromptExtension {
       this.refreshData(ctx, runtime);
       runtime.scheduler.requestNow();
     });
-    this.pi.on("agent_start", () => {
+    this.pi.on("agent_start", (_event, ctx) => {
       const runtime = this.runtime;
-      if (!runtime) return;
+      if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      if (runtime.config.conversationTimer.enabled) {
+        // 重试、压缩恢复及队列续跑在同一最终结算前会再次触发 agent_start。
+        if (!runtime.conversation || runtime.conversation.frozenMs !== undefined) {
+          runtime.conversation = { startMono: performance.now() };
+        }
+        this.watchConversation(runtime);
+      }
       runtime.startedAt = Date.now();
       runtime.lastRateAt = 0;
       runtime.store.update({ runtime: { phase: "running", durationMs: 0 } });
@@ -130,7 +139,11 @@ export class PromptExtension {
     });
     this.pi.on("agent_settled", (_event, ctx) => {
       const runtime = this.runtime;
-      if (!runtime) return;
+      if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      if (runtime.conversation && runtime.conversation.frozenMs === undefined) {
+        runtime.conversation.frozenMs = performance.now() - runtime.conversation.startMono;
+      }
+      this.stopConversationWatch(runtime);
       const duration = runtime.startedAt === undefined ? undefined : Date.now() - runtime.startedAt;
       runtime.startedAt = undefined;
       runtime.store.update({ runtime: { phase: "idle", durationMs: duration } });
@@ -166,7 +179,9 @@ export class PromptExtension {
     });
     this.pi.on("session_tree", (_event, ctx) => {
       const runtime = this.runtime;
-      if (!runtime) return;
+      if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      runtime.conversation = undefined;
+      this.stopConversationWatch(runtime);
       this.refreshData(ctx, runtime);
       runtime.git?.refresh(true);
       runtime.scheduler.requestNow();
@@ -242,6 +257,7 @@ export class PromptExtension {
     const runtime = this.runtime;
     if (!runtime) return;
     this.runtime = undefined;
+    this.stopConversationWatch(runtime);
     runtime.store.dispose();
     runtime.scheduler.dispose();
     runtime.git?.dispose();
@@ -276,6 +292,7 @@ export class PromptExtension {
       runtime.tui = tui;
       return new BandEditor(tui, editorTheme, keybindings, {
         renderTitle: (columns) => this.renderTitle(runtime, columns),
+        renderTimer: () => this.renderConversationTimer(runtime),
         renderBands: (width) => this.renderBands(runtime, width),
         prefix: () => runtime.config.shape === "borderless"
           ? (runtime.config.icons === "ascii" ? "> " : "❯ ")
@@ -427,6 +444,36 @@ export class PromptExtension {
     runtime.store.update({ runtime: { phase: "running", durationMs: elapsed, tokensPerSecond } });
   }
 
+  private watchConversation(runtime: Runtime): void {
+    if (!runtime.conversation || runtime.conversation.frozenMs !== undefined || runtime.conversationInterval !== undefined) return;
+    const owner = runtime.factory;
+    if (!owner || runtime.ctx.ui.getEditorComponent() !== owner) return;
+    const timer = setInterval(() => {
+      if (this.runtime !== runtime || runtime.conversationInterval !== timer) return;
+      if (runtime.ctx.ui.getEditorComponent() !== owner) {
+        this.stopConversationWatch(runtime);
+        return;
+      }
+      runtime.scheduler.requestNow();
+    }, 1000);
+    runtime.conversationInterval = timer;
+  }
+
+  private stopConversationWatch(runtime: Runtime): void {
+    clearInterval(runtime.conversationInterval);
+    runtime.conversationInterval = undefined;
+  }
+
+  private renderConversationTimer(runtime: Runtime): string {
+    const run = runtime.conversation;
+    if (!run) return "";
+    const seconds = Math.floor((run.frozenMs ?? (performance.now() - run.startMono)) / 1000);
+    let text = `${seconds % 60}s`;
+    if (seconds >= 60) text = `${Math.floor(seconds / 60) % 60}m${text}`;
+    if (seconds >= 3600) text = `${Math.floor(seconds / 3600)}h${text}`;
+    return runtime.config.icons === "ascii" ? text : `◷ ${text}`;
+  }
+
   private ensureTheme(runtime: Runtime): void {
     const theme = runtime.ctx.ui.theme;
     if (runtime.theme === theme) return;
@@ -518,6 +565,7 @@ export class PromptExtension {
       if (runtime && current === runtime.factory) {
         ctx.ui.setEditorComponent(undefined);
         runtime.factory = undefined;
+        this.stopConversationWatch(runtime);
       }
       this.config.shape = "native";
       ctx.ui.notify("pi-prompt: 已切到原生编辑器；底栏配置不变。", "info");
@@ -528,6 +576,7 @@ export class PromptExtension {
     if (runtime) {
       runtime.configRevision++;
       if (!this.installEditor(runtime)) return;
+      this.watchConversation(runtime);
       runtime.scheduler.requestNow();
     }
     ctx.ui.notify(`pi-prompt: 已切到 ${shape} 预设。`, "info");

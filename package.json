@@ -21,7 +21,8 @@
     "src",
     "README.md",
     "CHANGELOG.md",
-    "docs"
+    "docs",
+    "!docs/evidence/**"
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

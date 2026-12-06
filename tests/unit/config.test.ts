@@ -15,6 +15,12 @@ describe("config", () => {
     expect(hardError).toBe(true);
     expect(errors[0]).toContain("sessionTitle");
   });
+
+  it.each([null, [], true, { enabled: "false" }, { enabled: null }])("拒绝无效的 conversationTimer %j", (conversationTimer) => {
+    const { hardError, errors } = resolveConfig({ conversationTimer });
+    expect(hardError).toBe(true);
+    expect(errors[0]).toContain("conversationTimer");
+  });
   it("native 默认只启用紧凑分段", () => {
     const config = defaultConfig("native");
     expect(config.shape).toBe("band");

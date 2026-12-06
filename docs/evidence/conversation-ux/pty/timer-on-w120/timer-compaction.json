@@ -1,0 +1,218 @@
+{
+  "scenario": "compaction",
+  "width": 120,
+  "timer": "on",
+  "idleSeconds": 0,
+  "events": [
+    {
+      "ms": 176.412875,
+      "event": "agent_start"
+    },
+    {
+      "ms": 178.349167,
+      "event": "provider_request",
+      "request": 1
+    },
+    {
+      "ms": 179.221584,
+      "event": "turn_end",
+      "outcome": "completed",
+      "turnIndex": 0
+    },
+    {
+      "ms": 179.319042,
+      "event": "agent_end"
+    },
+    {
+      "ms": 179.672042,
+      "event": "agent_settled",
+      "aborted": false
+    },
+    {
+      "ms": 241.915834,
+      "event": "agent_start"
+    },
+    {
+      "ms": 242.40975,
+      "event": "provider_request",
+      "request": 2
+    },
+    {
+      "ms": 243.530084,
+      "event": "turn_end",
+      "outcome": "error",
+      "turnIndex": 0
+    },
+    {
+      "ms": 243.604917,
+      "event": "agent_end"
+    },
+    {
+      "ms": 244.683917,
+      "event": "session_before_compact",
+      "reason": "overflow",
+      "willRetry": true
+    },
+    {
+      "ms": 1398.209459,
+      "event": "session_compact",
+      "reason": "overflow",
+      "willRetry": true
+    },
+    {
+      "ms": 1407.082875,
+      "event": "agent_start"
+    },
+    {
+      "ms": 1408.203917,
+      "event": "provider_request",
+      "request": 3
+    },
+    {
+      "ms": 1409.356292,
+      "event": "turn_end",
+      "outcome": "completed",
+      "turnIndex": 0
+    },
+    {
+      "ms": 1409.611334,
+      "event": "agent_end"
+    },
+    {
+      "ms": 1410.012584,
+      "event": "agent_settled",
+      "aborted": false
+    }
+  ],
+  "frames": [
+    {
+      "label": "idle_before",
+      "eventsSeen": 0,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "                                                                                                            计时探针标题",
+        "φ > local 0% ────────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "0.0%/128k (auto)                                                                                                   local"
+      ]
+    },
+    {
+      "label": "compact_wait",
+      "eventsSeen": 10,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        " TIMER_SEED_INPUT",
+        "",
+        "",
+        " TIMER_SEED",
+        "",
+        "",
+        " TIMER_TEST_INPUT",
+        "",
+        "",
+        " Error: maximum context length exceeded",
+        " If this looks like a pi bug, use /bug to send a report to the developers.",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "⠋ Context overflow detected, Auto-compacting... (escape to cancel) ◷ 0s                                     计时探针标题",
+        "φ > local 0% ━───────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "↓3 R622 W633 CH98.3% 0.5%/128k (auto)                                                                              local"
+      ]
+    },
+    {
+      "label": "settled",
+      "eventsSeen": 16,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        " Error: maximum context length exceeded",
+        "",
+        "",
+        " [compaction]",
+        "",
+        " Compacted from 622 tokens (ctrl+o to expand)",
+        "",
+        "",
+        " TIMER_DONE",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "◷ 1s                                                                                                        计时探针标题",
+        "φ > local 1% ━───────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "↓6 R1.2k W667 CH94.8% 0.5%/128k (auto)                                                                             local"
+      ]
+    }
+  ]
+}

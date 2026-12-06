@@ -1,10 +1,12 @@
 import { CustomEditor, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, type EditorTheme, type TuiMouseEvent, type TuiMouseEventResult, type TUI } from "@earendil-works/pi-tui";
+import { displayWidth } from "@jackice/pi-ui";
 
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 
 export interface BandEditorSource {
   renderTitle(columns: number): string;
+  renderTimer?(): string;
   renderBands(width: number): { status: string; detail?: string | undefined };
   prefix(): string;
   ascii(): boolean;
@@ -48,7 +50,15 @@ export class BandEditor extends CustomEditor {
 
   private renderHeading(width: number): string {
     const status = this.workingStatus?.renderInBorder(width) ?? "";
-    return alignHeading(status, (columns) => this.source.renderTitle(columns), width);
+    const timer = this.source.renderTimer?.();
+    let left = status;
+    if (timer) {
+      const used = displayWidth(status);
+      if (used + (used ? 1 : 0) + displayWidth(timer) <= width) {
+        left = used ? `${status} ${timer}` : timer;
+      }
+    }
+    return alignHeading(left, (columns) => this.source.renderTitle(columns), width);
   }
 
   protected override renderTopBorder(width: number, hiddenLineCount: number): string {

@@ -1,0 +1,143 @@
+{
+  "scenario": "queue",
+  "width": 120,
+  "timer": "off",
+  "idleSeconds": 0,
+  "events": [
+    {
+      "ms": 173.207458,
+      "event": "agent_start"
+    },
+    {
+      "ms": 175.083292,
+      "event": "provider_request",
+      "request": 1
+    },
+    {
+      "ms": 1330.78125,
+      "event": "turn_end",
+      "outcome": "completed",
+      "turnIndex": 0
+    },
+    {
+      "ms": 1331.13,
+      "event": "agent_end"
+    },
+    {
+      "ms": 1331.230583,
+      "event": "enqueue_follow_up"
+    },
+    {
+      "ms": 1332.53525,
+      "event": "agent_start"
+    },
+    {
+      "ms": 1333.931792,
+      "event": "provider_request",
+      "request": 2
+    },
+    {
+      "ms": 1334.733917,
+      "event": "turn_end",
+      "outcome": "completed",
+      "turnIndex": 0
+    },
+    {
+      "ms": 1335.028208,
+      "event": "agent_end"
+    },
+    {
+      "ms": 1335.650375,
+      "event": "agent_settled",
+      "aborted": false
+    }
+  ],
+  "frames": [
+    {
+      "label": "idle_before",
+      "eventsSeen": 0,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "                                                                                                            计时探针标题",
+        "φ > local 0% ────────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "0.0%/128k (auto)                                                                                                   local"
+      ]
+    },
+    {
+      "label": "settled",
+      "eventsSeen": 10,
+      "lines": [
+        "",
+        " ▀▀█  v1.8.0",
+        " █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        " Press ctrl+o to show full startup help and loaded resources.",
+        "",
+        " Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.",
+        "",
+        "[Extensions]",
+        "  conversation-timer-provider.ts, pi-prompt",
+        "",
+        "",
+        " TIMER_TEST_INPUT",
+        "",
+        "",
+        " TIMER_FIRST",
+        "",
+        "",
+        " TIMER_QUEUED_INPUT",
+        "",
+        "",
+        " TIMER_DONE",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "                                                                                                            计时探针标题",
+        "φ > local 0% ━───────────────────────────────────────────────────────────────────────────────────────────────────── 128K",
+        "╰─",
+        "/private<ROOT> • 计时探针标题",
+        "↓6 R622 W634 CH98.1% 0.5%/128k (auto)                                                                              local"
+      ]
+    }
+  ]
+}

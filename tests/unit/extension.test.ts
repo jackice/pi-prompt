@@ -53,6 +53,7 @@ function createSession(cwd: string, id: string, name?: string, options: { mode?:
 
 function createApi() {
   const handlers = new Map<string, Handler>();
+  const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]>();
   let active: ExtensionContext | undefined;
   const writes: Array<{ id: string; title: string }> = [];
   const pi = {
@@ -60,7 +61,9 @@ function createApi() {
       handlers.set(event, handler);
       return () => handlers.delete(event);
     },
-    registerCommand: () => {},
+    registerCommand: (name: string, command: Parameters<ExtensionAPI["registerCommand"]>[1]) => {
+      commands.set(name, command.handler);
+    },
     exec: async () => ({ stdout: "", code: 0 }),
     getThinkingLevel: () => "high",
     getSessionName: () => active?.sessionManager.getSessionName(),
@@ -73,7 +76,7 @@ function createApi() {
     if (event === "session_shutdown") active = undefined;
     return handlers.get(event)?.(payload, ctx);
   };
-  return { pi, emit, writes };
+  return { pi, emit, writes, commands };
 }
 
 const tui = {
@@ -113,6 +116,192 @@ function rows(session: Session, width = 40): string[] {
   editor.setText("draft");
   return editor.render(width);
 }
+
+describe("整轮对话计时", () => {
+  let mono: number;
+
+  beforeEach(() => {
+    mono = 0;
+    vi.useFakeTimers();
+    vi.spyOn(performance, "now").mockImplementation(() => mono);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function capture(session: Session, requestRender = vi.fn()) {
+    const factory = session.factory();
+    if (!factory) throw new Error("编辑器未安装");
+    const editor = factory({ ...tui, requestRender } as unknown as TUI, editorTheme, keybindings);
+    editor.setText("中文草稿");
+    return {
+      editor,
+      requestRender,
+      heading: (width = 80) => stripTerminalSequences(editor.render(width)[0] ?? ""),
+    };
+  }
+
+  it("按单调秒边界走时，系统时间回拨不影响计时，结算后冻结", () => {
+    const session = createSession(cwd, "timer", "计时标题");
+    const emit = start(session);
+    const { editor, heading } = capture(session);
+    expect(heading().trim()).toBe("计时标题");
+    emit("agent_start", {}, session.ctx);
+
+    const samples = [
+      [0, "0s"], [999, "0s"], [1000, "1s"], [59000, "59s"], [60000, "1m0s"],
+      [3599000, "59m59s"], [3600000, "1h0m0s"], [86400000, "24h0m0s"],
+    ] as const;
+    for (const [offset, text] of samples) {
+      mono = offset;
+      vi.setSystemTime(new Date(2026, 11, offset === 1000 ? 4 : 5));
+      expect(heading()).toMatch(new RegExp(`^◷ ${text} +计时标题$`));
+    }
+    emit("agent_settled", { aborted: true }, session.ctx);
+    mono += 60_000;
+    for (const width of [20, 40, 80, 120, 200]) {
+      const lines = editor.render(width);
+      expect(lines).toHaveLength(3);
+      expect(lines.every((line) => displayWidth(line) <= width)).toBe(true);
+      expect(stripTerminalSequences(lines[0] ?? "")).toMatch(/^◷ 24h0m0s +计时标题$/);
+    }
+    expect(heading()).toMatch(/^◷ 24h0m0s +计时标题$/);
+    expect(editor.getText()).toBe("中文草稿");
+    emit("session_tree", {}, session.ctx);
+    expect(heading().trim()).toBe("计时标题");
+    emit("agent_start", {}, session.ctx);
+    expect(heading()).toMatch(/^◷ 0s +计时标题$/);
+  });
+
+  it("重试、压缩和排队续跑的 agent_start 不覆盖本轮开始时间", () => {
+    const session = createSession(cwd, "retry");
+    const emit = start(session);
+    const { heading } = capture(session);
+    emit("agent_start", {}, session.ctx);
+    mono = 1100;
+    emit("agent_start", {}, session.ctx);
+    expect(heading()).toBe("◷ 1s");
+    emit("session_before_compact", {}, session.ctx);
+    mono = 2400;
+    emit("session_compact", {}, session.ctx);
+    emit("agent_start", {}, session.ctx);
+    expect(heading()).toBe("◷ 2s");
+    mono = 3100;
+    emit("agent_start", {}, session.ctx);
+    emit("agent_settled", {}, session.ctx);
+    expect(heading()).toBe("◷ 3s");
+  });
+
+  it("仅活动轮每秒请求一次重绘，结束后 60 秒不再请求", () => {
+    const session = createSession(cwd, "tick");
+    const emit = start(session);
+    const { requestRender } = capture(session);
+    emit("agent_start", {}, session.ctx);
+    requestRender.mockClear();
+    vi.advanceTimersByTime(999);
+    expect(requestRender).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(requestRender).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(2000);
+    expect(requestRender).toHaveBeenCalledTimes(3);
+    emit("agent_settled", {}, session.ctx);
+    requestRender.mockClear();
+    vi.advanceTimersByTime(60_000);
+    expect(requestRender).not.toHaveBeenCalled();
+  });
+
+  it("原生预设停止计时重绘，重新接管后仍以本轮首次开始计时", async () => {
+    const session = createSession(cwd, "preset");
+    const { pi, emit, commands } = createApi();
+    createExtension(pi);
+    emit("session_start", {}, session.ctx);
+    const first = capture(session);
+    const command = commands.get("prompt-ui");
+    if (!command) throw new Error("命令未注册");
+    const ctx = session.ctx as Parameters<typeof command>[1];
+    emit("agent_start", {}, ctx);
+    await command("preset native", ctx);
+    expect(session.factory()).toBeUndefined();
+    first.requestRender.mockClear();
+    vi.advanceTimersByTime(2000);
+    expect(first.requestRender).not.toHaveBeenCalled();
+
+    mono = 2000;
+    await command("preset band", ctx);
+    const second = capture(session);
+    expect(second.heading()).toBe("◷ 2s");
+    second.requestRender.mockClear();
+    vi.advanceTimersByTime(1000);
+    expect(second.requestRender).toHaveBeenCalledTimes(1);
+  });
+
+  it("启用响应耗时分段也不改变计时的起点或响应耗时口径", () => {
+    writeFileSync(join(agentDir, "pi-prompt.json"), JSON.stringify({ segments: { right: ["elapsed"] } }));
+    const session = createSession(cwd, "elapsed");
+    const emit = start(session);
+    const { editor, heading } = capture(session);
+    emit("agent_start", {}, session.ctx);
+    vi.advanceTimersByTime(2500);
+    mono = 2500;
+    emit("agent_start", {}, session.ctx);
+    vi.advanceTimersByTime(500);
+    mono = 3000;
+    emit("message_update", { message: { role: "assistant", usage: { output: 0 } } }, session.ctx);
+    expect(heading()).toBe("◷ 3s");
+    expect(stripTerminalSequences(editor.render(80)[1] ?? "")).toContain("0.5s");
+  });
+
+  it("已排队的回调不会在切换编辑器或会话后请求重绘", () => {
+    const schedule = vi.spyOn(globalThis, "setInterval");
+    const previous = createSession(cwd, "old");
+    const emit = start(previous);
+    const first = capture(previous);
+    emit("agent_start", {}, previous.ctx);
+    const earlier = schedule.mock.lastCall?.[0] as (() => void) | undefined;
+    expect(earlier).toBeTypeOf("function");
+    first.requestRender.mockClear();
+    previous.ctx.ui.setEditorComponent(undefined);
+    earlier?.();
+    expect(first.requestRender).not.toHaveBeenCalled();
+
+    emit("session_shutdown", {}, previous.ctx);
+    const current = createSession(cwd, "next");
+    emit("session_start", {}, current.ctx);
+    const second = capture(current);
+    mono = 4100;
+    emit("agent_start", {}, current.ctx);
+    mono = 5300;
+    second.requestRender.mockClear();
+    earlier?.();
+    emit("agent_settled", {}, previous.ctx);
+    expect(second.requestRender).not.toHaveBeenCalled();
+    expect(second.heading()).toBe("◷ 1s");
+  });
+
+  it("禁用后不显示或调度计时器；ASCII 和 borderless 仍可计时", () => {
+    const schedule = vi.spyOn(globalThis, "setInterval");
+    const config = join(agentDir, "pi-prompt.json");
+    writeFileSync(config, JSON.stringify({ conversationTimer: { enabled: false } }));
+    const off = createSession(cwd, "off", "标题");
+    const emitOff = start(off);
+    const disabled = capture(off);
+    emitOff("agent_start", {}, off.ctx);
+    expect(disabled.heading().trim()).toBe("标题");
+    expect(schedule).not.toHaveBeenCalled();
+    emitOff("session_shutdown", {}, off.ctx);
+
+    writeFileSync(config, JSON.stringify({ shape: "borderless", icons: "ascii", brand: { text: "pi" } }));
+    const on = createSession(cwd, "on");
+    const emitOn = start(on);
+    const enabled = capture(on);
+    emitOn("agent_start", {}, on.ctx);
+    mono = 1000;
+    expect(enabled.heading()).toBe("1s");
+    expect(enabled.editor.render(20).at(-1)).toContain("> 中文草稿");
+  });
+});
 
 describe("PromptExtension 标题", () => {
   it("无名称时右侧为空，不含目录、品牌或占位文本", () => {

@@ -42,6 +42,7 @@ export interface PromptConfig {
   prefix: string;
   brand: { text: string };
   sessionTitle: { autoName: boolean };
+  conversationTimer: { enabled: boolean };
   footerMode: FooterMode;
   segments: { left: SegmentId[]; right: SegmentId[] };
   metaSegments: SegmentId[];
@@ -81,6 +82,7 @@ const NATIVE_BASE: PromptConfig = {
   prefix: "╰─ ",
   brand: { text: "φ" },
   sessionTitle: { autoName: true },
+  conversationTimer: { enabled: true },
   footerMode: "native",
   segments: { left: ["brand", "model"], right: ["token_rate"] },
   metaSegments: [],
@@ -203,6 +205,11 @@ function mergeBase(footerMode: FooterMode, raw: Record<string, unknown>, errors:
     config.sessionTitle.autoName = asBoolean(raw.sessionTitle.autoName, "sessionTitle.autoName", errors, config.sessionTitle.autoName);
   } else if (raw.sessionTitle !== undefined) {
     errors.push("sessionTitle 必须是对象");
+  }
+  if (isRecord(raw.conversationTimer)) {
+    config.conversationTimer.enabled = asBoolean(raw.conversationTimer.enabled, "conversationTimer.enabled", errors, config.conversationTimer.enabled);
+  } else if (raw.conversationTimer !== undefined) {
+    errors.push("conversationTimer 必须是对象");
   }
   if (raw.shape !== undefined) {
     if (raw.shape === "band" || raw.shape === "native" || raw.shape === "borderless") config.shape = raw.shape;

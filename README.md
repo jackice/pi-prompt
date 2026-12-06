@@ -3,12 +3,13 @@
 An OMP-style composer for Pi: activity and session status above the native input, with no reserved blank line below it.
 
 ```text
-Working…                                                     Session title
+Working… ◷ 12s                                              Session title
 φ > GPT-6.2 high > ~/dev/pi-prompt > develop > 01a20bd5  2% ───── 500K
 ╰─ your input
 ```
 
 - The example uses `footerMode: "none"`. The session title stays right-aligned when idle and during activity. Native activity appears on the left and takes priority in narrow terminals.
+- The conversation timer counts from the start of the run through retries, compaction, approval waits and queued continuation. It freezes at final settlement and resets on a new run or session branch.
 - Only Pi's native session name is shown. The right side stays empty until the session has a displayable name.
 - `footerMode: "native"` is the default. Pi's own footer follows the input with no fixed blank row between them.
 - The editor still handles the cursor, autocomplete, history, undo, paste, attachments, IME, and mouse input.
@@ -46,6 +47,7 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
   "prefix": "╰─ ",
   "brand": { "text": "φ" },
   "sessionTitle": { "autoName": true },
+  "conversationTimer": { "enabled": true },
   "footerMode": "native",
   "segments": {
     "left": ["brand", "model"],
@@ -67,6 +69,7 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
 ```
 
 - `shape`: `band` and `borderless` use the same stacked layout with different input prefixes. `native` leaves the Pi editor unchanged; `footerMode` is independent.
+- `conversationTimer.enabled`: defaults to `true` for the `band` and `borderless` editors. Set it to `false` and reload Pi to hide it. It is separate from the optional `elapsed` status segment, which reflects response timing.
 - `footerMode`: `native` keeps Pi's built-in footer and all its fields; `none` removes it. Set `none` to keep the input as the last row when no completion menu or other extension widget is open. After changing this setting, use `/reload` in Pi 1.7.0 or restart Pi.
 - `segments.left` and `segments.right` select the main status band's fields. With `footerMode: "none"`, `metaSegments` merges fields into that band, and `detailSegments` puts fields on a separate line above the input. The detail line is omitted when none of its fields can be displayed. A field appears once: explicitly placed main-band fields take priority, then detail fields, then metadata.
 - With `icons=ascii`, the prefix and brand must be ASCII; separators and the gauge use ASCII glyphs.
