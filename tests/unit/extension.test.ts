@@ -140,14 +140,26 @@ describe("整轮对话计时", () => {
       editor,
       requestRender,
       heading: (width = 80) => stripTerminalSequences(editor.render(width)[0] ?? ""),
+      band: (width = 80) => stripTerminalSequences(editor.render(width)[1] ?? ""),
     };
   }
+
+  it("计时器位于状态带最左侧，不再占用标题行", () => {
+    const session = createSession(cwd, "placement");
+    const emit = start(session);
+    const { editor, heading } = capture(session);
+    emit("agent_start", {}, session.ctx);
+    mono = 2000;
+    expect(stripTerminalSequences(editor.render(80)[1] ?? "")).toMatch(/^◷ 2s/);
+    expect(heading()).not.toContain("◷");
+  });
 
   it("按单调秒边界走时，系统时间回拨不影响计时，结算后冻结", () => {
     const session = createSession(cwd, "timer", "计时标题");
     const emit = start(session);
-    const { editor, heading } = capture(session);
+    const { editor, heading, band } = capture(session);
     expect(heading().trim()).toBe("计时标题");
+    expect(band()).not.toContain("◷");
     emit("agent_start", {}, session.ctx);
 
     const samples = [
@@ -157,7 +169,8 @@ describe("整轮对话计时", () => {
     for (const [offset, text] of samples) {
       mono = offset;
       vi.setSystemTime(new Date(2026, 11, offset === 1000 ? 4 : 5));
-      expect(heading()).toMatch(new RegExp(`^◷ ${text} +计时标题$`));
+      expect(band()).toMatch(new RegExp(`^◷ ${text}(?: |$)`));
+      expect(heading()).not.toContain("◷");
     }
     emit("agent_settled", { aborted: true }, session.ctx);
     mono += 60_000;
@@ -165,33 +178,35 @@ describe("整轮对话计时", () => {
       const lines = editor.render(width);
       expect(lines).toHaveLength(3);
       expect(lines.every((line) => displayWidth(line) <= width)).toBe(true);
-      expect(stripTerminalSequences(lines[0] ?? "")).toMatch(/^◷ 24h0m0s +计时标题$/);
+      expect(stripTerminalSequences(lines[0] ?? "")).not.toContain("◷");
+      expect(stripTerminalSequences(lines[1] ?? "")).toMatch(/^◷ 24h0m0s(?: |$)/);
     }
-    expect(heading()).toMatch(/^◷ 24h0m0s +计时标题$/);
+    expect(band()).toMatch(/^◷ 24h0m0s(?: |$)/);
     expect(editor.getText()).toBe("中文草稿");
     emit("session_tree", {}, session.ctx);
+    expect(band()).not.toContain("◷");
     expect(heading().trim()).toBe("计时标题");
     emit("agent_start", {}, session.ctx);
-    expect(heading()).toMatch(/^◷ 0s +计时标题$/);
+    expect(band()).toMatch(/^◷ 0s(?: |$)/);
   });
 
   it("重试、压缩和排队续跑的 agent_start 不覆盖本轮开始时间", () => {
     const session = createSession(cwd, "retry");
     const emit = start(session);
-    const { heading } = capture(session);
+    const { band } = capture(session);
     emit("agent_start", {}, session.ctx);
     mono = 1100;
     emit("agent_start", {}, session.ctx);
-    expect(heading()).toBe("◷ 1s");
+    expect(band()).toMatch(/^◷ 1s(?: |$)/);
     emit("session_before_compact", {}, session.ctx);
     mono = 2400;
     emit("session_compact", {}, session.ctx);
     emit("agent_start", {}, session.ctx);
-    expect(heading()).toBe("◷ 2s");
+    expect(band()).toMatch(/^◷ 2s(?: |$)/);
     mono = 3100;
     emit("agent_start", {}, session.ctx);
     emit("agent_settled", {}, session.ctx);
-    expect(heading()).toBe("◷ 3s");
+    expect(band()).toMatch(/^◷ 3s(?: |$)/);
   });
 
   it("仅活动轮每秒请求一次重绘，结束后 60 秒不再请求", () => {
@@ -231,7 +246,7 @@ describe("整轮对话计时", () => {
     mono = 2000;
     await command("preset band", ctx);
     const second = capture(session);
-    expect(second.heading()).toBe("◷ 2s");
+    expect(second.band()).toMatch(/^◷ 2s(?: |$)/);
     second.requestRender.mockClear();
     vi.advanceTimersByTime(1000);
     expect(second.requestRender).toHaveBeenCalledTimes(1);
@@ -241,7 +256,7 @@ describe("整轮对话计时", () => {
     writeFileSync(join(agentDir, "pi-prompt.json"), JSON.stringify({ segments: { right: ["elapsed"] } }));
     const session = createSession(cwd, "elapsed");
     const emit = start(session);
-    const { editor, heading } = capture(session);
+    const { editor, band } = capture(session);
     emit("agent_start", {}, session.ctx);
     vi.advanceTimersByTime(2500);
     mono = 2500;
@@ -249,7 +264,7 @@ describe("整轮对话计时", () => {
     vi.advanceTimersByTime(500);
     mono = 3000;
     emit("message_update", { message: { role: "assistant", usage: { output: 0 } } }, session.ctx);
-    expect(heading()).toBe("◷ 3s");
+    expect(band()).toMatch(/^◷ 3s(?: |$)/);
     expect(stripTerminalSequences(editor.render(80)[1] ?? "")).toContain("0.5s");
   });
 
@@ -277,7 +292,7 @@ describe("整轮对话计时", () => {
     earlier?.();
     emit("agent_settled", {}, previous.ctx);
     expect(second.requestRender).not.toHaveBeenCalled();
-    expect(second.heading()).toBe("◷ 1s");
+    expect(second.band()).toMatch(/^◷ 1s(?: |$)/);
   });
 
   it("禁用后不显示或调度计时器；ASCII 和 borderless 仍可计时", () => {
@@ -289,6 +304,7 @@ describe("整轮对话计时", () => {
     const disabled = capture(off);
     emitOff("agent_start", {}, off.ctx);
     expect(disabled.heading().trim()).toBe("标题");
+    expect(disabled.band()).not.toContain("◷");
     expect(schedule).not.toHaveBeenCalled();
     emitOff("session_shutdown", {}, off.ctx);
 
@@ -298,7 +314,8 @@ describe("整轮对话计时", () => {
     const enabled = capture(on);
     emitOn("agent_start", {}, on.ctx);
     mono = 1000;
-    expect(enabled.heading()).toBe("1s");
+    expect(enabled.band()).toMatch(/^1s(?: |$)/);
+    expect(enabled.heading()).not.toContain("1s");
     expect(enabled.editor.render(20).at(-1)).toContain("> 中文草稿");
   });
 });

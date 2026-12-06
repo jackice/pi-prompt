@@ -292,7 +292,6 @@ export class PromptExtension {
       runtime.tui = tui;
       return new BandEditor(tui, editorTheme, keybindings, {
         renderTitle: (columns) => this.renderTitle(runtime, columns),
-        renderTimer: () => this.renderConversationTimer(runtime),
         renderBands: (width) => this.renderBands(runtime, width),
         prefix: () => runtime.config.shape === "borderless"
           ? (runtime.config.icons === "ascii" ? "> " : "❯ ")
@@ -494,7 +493,8 @@ export class PromptExtension {
     const statuses = runtime.footerData?.getExtensionStatuses();
     const statusesKey = statuses ? JSON.stringify([...statuses]) : "";
     const branch = facts.git?.branch ?? runtime.footerData?.getGitBranch() ?? undefined;
-    const key = `${width}|${facts.revision}|${runtime.configRevision}|${runtime.themeVersion}|${branch ?? ""}|${statusesKey}`;
+    const timer = this.renderConversationTimer(runtime);
+    const key = `${width}|${facts.revision}|${runtime.configRevision}|${runtime.themeVersion}|${branch ?? ""}|${statusesKey}|${timer}`;
     if (runtime.bandCache?.key === key) return runtime.bandCache;
 
     const segments = buildBandSegments({
@@ -506,6 +506,9 @@ export class PromptExtension {
       now: Date.now(),
       extensionStatuses: statuses,
     });
+    if (timer) {
+      segments.left.unshift({ id: "conversation_timer", side: "left", priority: 1000, full: { text: timer, tone: "muted" } });
+    }
     const common = { width, separator: runtime.config.separator, theme: runtime.uiTheme };
     const status = layoutSegmentBar({
       ...common,

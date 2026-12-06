@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Move the conversation timer into the leading status-band segment, before the brand, matching OMP's position instead of the activity/title row.
+
 ## 0.4.0
 
 - Show an elapsed conversation timer beside native activity in `band` and `borderless`. It includes retry, compaction, approval and queue waits, freezes when the run settles, and can be disabled with `conversationTimer.enabled`.

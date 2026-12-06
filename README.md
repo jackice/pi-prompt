@@ -3,13 +3,13 @@
 An OMP-style composer for Pi: activity and session status above the native input, with no reserved blank line below it.
 
 ```text
-Working… ◷ 12s                                              Session title
-φ > GPT-6.2 high > ~/dev/pi-prompt > develop > 01a20bd5  2% ───── 500K
+Working…                                                    Session title
+◷ 12s > φ > GPT-6.2 high > ~/dev/pi-prompt > develop > 01a20bd5  2% ───── 500K
 ╰─ your input
 ```
 
 - The example uses `footerMode: "none"`. The session title stays right-aligned when idle and during activity. Native activity appears on the left and takes priority in narrow terminals.
-- The conversation timer counts from the start of the run through retries, compaction, approval waits and queued continuation. It freezes at final settlement and resets on a new run or session branch.
+- The conversation timer is the first segment of the status band, before the brand, matching OMP's leading position. It counts from the start of the run through retries, compaction, approval waits and queued continuation, freezes at final settlement, and resets on a new run or session branch.
 - Only Pi's native session name is shown. The right side stays empty until the session has a displayable name.
 - `footerMode: "native"` is the default. Pi's own footer follows the input with no fixed blank row between them.
 - The editor still handles the cursor, autocomplete, history, undo, paste, attachments, IME, and mouse input.

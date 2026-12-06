@@ -159,8 +159,12 @@ def run_case(scenario, pi, prompt_entry, width, evidence, timer, idle):
             assert all(sum(TITLE in line for line in headings(frame['lines'])) == 1 for frame in editor_frames), editor_frames
         if timer is not None:
             def values(frame):
-                return [int(value) for line in headings(frame['lines']) for value in re.findall(r'◷ (\d+)s\b', line)]
+                return [int(value) for line in frame['lines'] for value in re.findall(r'◷ (\d+)s\b', line)]
 
+            def timer_lines(frame):
+                return [line for line in frame['lines'] if re.search(r'◷ \d+s\b', line)]
+
+            assert all(TITLE not in line for frame in frames for line in timer_lines(frame)), frames
             assert values(frames[0]) == [], frames[0]
             if timer == 'on':
                 elapsed = int((run[-1]['ms'] - run[0]['ms']) // 1000)

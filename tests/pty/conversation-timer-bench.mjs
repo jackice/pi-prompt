@@ -12,13 +12,11 @@ const tui = { mode: "fullscreen", terminal: { rows: 37, columns: 80 }, requestRe
 const theme = { borderColor: (text) => text, selectList: {} };
 const keys = { matches: () => false };
 const makeEditor = (Editor, timer) => {
-  const start = performance.now();
   const editor = new Editor(tui, theme, keys, {
     renderTitle: () => "计时标题",
-    renderBands: () => ({ status: "本地模型 0% 128K" }),
+    renderBands: () => ({ status: timer ? "◷ 12s > 本地模型 0% 128K" : "本地模型 0% 128K" }),
     prefix: () => "╰─ ",
     ascii: () => false,
-    ...(timer ? { renderTimer: () => `◷ ${Math.floor((performance.now() - start) / 1000)}s` } : {}),
   });
   editor.setText("中文草稿");
   return editor;
