@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Show an elapsed conversation timer beside native activity in `band` and `borderless`. It includes retry, compaction, approval and queue waits, freezes when the run settles, and can be disabled with `conversationTimer.enabled`.
 
