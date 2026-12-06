@@ -167,8 +167,10 @@ def run_case(scenario, pi, prompt_entry, width, evidence, timer, idle):
             assert all(TITLE not in line for frame in frames for line in timer_lines(frame)), frames
             assert values(frames[0]) == [], frames[0]
             if timer == 'on':
-                elapsed = int((run[-1]['ms'] - run[0]['ms']) // 1000)
-                assert all(values(frame) == [elapsed] for frame in frames if frame['label'] in ('settled', 'idle_after')), frames
+                assert all('φ' not in line for frame in frames for line in timer_lines(frame)), frames
+                assert all(not values(frame) for frame in frames if frame['label'] in ('settled', 'idle_after')), frames
+                settled = [frame for frame in frames if frame['label'] == 'settled']
+                assert all(any('φ' in line for line in frame['lines']) for frame in settled), settled
                 if scenario == 'tools':
                     actual = [values(frame) for frame in frames if frame['label'].startswith('tool_')]
                     assert actual == [[0], [1], [2]], actual

@@ -465,8 +465,8 @@ export class PromptExtension {
 
   private renderConversationTimer(runtime: Runtime): string {
     const run = runtime.conversation;
-    if (!run) return "";
-    const seconds = Math.floor((run.frozenMs ?? (performance.now() - run.startMono)) / 1000);
+    if (!run || run.frozenMs !== undefined) return "";
+    const seconds = Math.floor((performance.now() - run.startMono) / 1000);
     let text = `${seconds % 60}s`;
     if (seconds >= 60) text = `${Math.floor(seconds / 60) % 60}m${text}`;
     if (seconds >= 3600) text = `${Math.floor(seconds / 3600)}h${text}`;
@@ -507,6 +507,8 @@ export class PromptExtension {
       extensionStatuses: statuses,
     });
     if (timer) {
+      const brand = segments.left.findIndex((segment) => segment.id === "brand");
+      if (brand >= 0) segments.left.splice(brand, 1);
       segments.left.unshift({ id: "conversation_timer", side: "left", priority: 1000, full: { text: timer, tone: "muted" } });
     }
     const common = { width, separator: runtime.config.separator, theme: runtime.uiTheme };

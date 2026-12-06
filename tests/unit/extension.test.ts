@@ -144,22 +144,30 @@ describe("整轮对话计时", () => {
     };
   }
 
-  it("计时器位于状态带最左侧，不再占用标题行", () => {
+  it("计时器在运行中替换品牌图标，结算后恢复图标", () => {
     const session = createSession(cwd, "placement");
     const emit = start(session);
-    const { editor, heading } = capture(session);
+    const { editor, heading, band } = capture(session);
     emit("agent_start", {}, session.ctx);
     mono = 2000;
-    expect(stripTerminalSequences(editor.render(80)[1] ?? "")).toMatch(/^◷ 2s/);
+    const running = band();
+    expect(running).toMatch(/^◷ 2s(?: |$)/);
+    expect(running).not.toContain("φ");
+    expect(stripTerminalSequences(editor.render(80)[1] ?? "")).toBe(running);
     expect(heading()).not.toContain("◷");
+    emit("agent_settled", {}, session.ctx);
+    const idle = band();
+    expect(idle).not.toContain("◷");
+    expect(idle).toContain("φ");
   });
 
-  it("按单调秒边界走时，系统时间回拨不影响计时，结算后冻结", () => {
+  it("按单调秒边界走时，系统时间回拨不影响计时，结算后恢复图标", () => {
     const session = createSession(cwd, "timer", "计时标题");
     const emit = start(session);
     const { editor, heading, band } = capture(session);
     expect(heading().trim()).toBe("计时标题");
     expect(band()).not.toContain("◷");
+    expect(band()).toContain("φ");
     emit("agent_start", {}, session.ctx);
 
     const samples = [
@@ -179,9 +187,11 @@ describe("整轮对话计时", () => {
       expect(lines).toHaveLength(3);
       expect(lines.every((line) => displayWidth(line) <= width)).toBe(true);
       expect(stripTerminalSequences(lines[0] ?? "")).not.toContain("◷");
-      expect(stripTerminalSequences(lines[1] ?? "")).toMatch(/^◷ 24h0m0s(?: |$)/);
+      expect(stripTerminalSequences(lines[1] ?? "")).not.toContain("◷");
+      expect(stripTerminalSequences(lines[1] ?? "")).toContain("φ");
     }
-    expect(band()).toMatch(/^◷ 24h0m0s(?: |$)/);
+    expect(band()).not.toContain("◷");
+    expect(band()).toContain("φ");
     expect(editor.getText()).toBe("中文草稿");
     emit("session_tree", {}, session.ctx);
     expect(band()).not.toContain("◷");
@@ -206,7 +216,8 @@ describe("整轮对话计时", () => {
     mono = 3100;
     emit("agent_start", {}, session.ctx);
     emit("agent_settled", {}, session.ctx);
-    expect(band()).toMatch(/^◷ 3s(?: |$)/);
+    expect(band()).not.toContain("◷");
+    expect(band()).toContain("φ");
   });
 
   it("仅活动轮每秒请求一次重绘，结束后 60 秒不再请求", () => {

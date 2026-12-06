@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- Show the conversation timer in the leading status-band slot in place of the brand while a run is active, and restore the brand at settlement; no frozen timer remains.
+
 ## 0.4.1
 
 - Move the conversation timer into the leading status-band segment, before the brand, matching OMP's position instead of the activity/title row.
