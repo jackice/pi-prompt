@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- Use `@jackice/pi-ui ^0.11.6` so Pi installations keep one UI copy instead of nesting an older one under the status band.
+
 ## 0.4.2
 
 - Show the conversation timer in the leading status-band slot in place of the brand while a run is active, and restore the brand at settlement; no frozen timer remains.

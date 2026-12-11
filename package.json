@@ -1,6 +1,6 @@
 {
   "name": "@jackice/pi-prompt",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "OMP-style activity and status above Pi's native input, with no fixed blank row below.",
   "type": "module",
   "license": "MIT",
@@ -32,7 +32,7 @@
     "bench": "tsx scripts/bench.ts"
   },
   "dependencies": {
-    "@jackice/pi-ui": "^0.10.1"
+    "@jackice/pi-ui": "^0.11.6"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
