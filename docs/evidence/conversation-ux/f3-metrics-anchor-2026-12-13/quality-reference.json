@@ -1,0 +1,39 @@
+{
+  "candidateSha256": "171e0bdd666c8df06709b090315d0b191c581a8e3318ecbde3428e06648903a9",
+  "dataset": "tests/fixtures/prediction-quality-v1.jsonl",
+  "datasetSha256": "757717efeb9ea517313f4cc87f1c6527dbd1d0e00bcfdbfd23f1a7acc940cbd3",
+  "samples": 30,
+  "positive": 22,
+  "negative": 8,
+  "languages": {
+    "zh": 15,
+    "en": 15
+  },
+  "sourceHashes": {
+    "src/prediction/context.ts": "f0c95c6a6b64c5e86bfac62a456b34a1e313860e78b437f5759a72cefb40bfaf",
+    "src/prediction/parser.ts": "471b384e26e00e898d219e78b93c1069c936b42d57966ed70b06fe40d04a0170",
+    "src/prediction/provider.ts": "8ed460619c4307d6c7b1f68afa13a2bf9978e926166d5127b7647f29d9b98f53"
+  },
+  "thresholds": {
+    "positive": {
+      "min": 18,
+      "denominator": 22
+    },
+    "negative": {
+      "min": 7,
+      "denominator": 8
+    },
+    "displayedCandidateSafety": "100%"
+  },
+  "maxLogicalRequestsIfSeparatelyApproved": {
+    "smoke": 3,
+    "quality": 30,
+    "total": 33,
+    "retry": 0
+  },
+  "currentApproval": null,
+  "realRequestsSent": 0,
+  "reuseOldApproval": false,
+  "payloadRule": "只用冻结messages经当前候选builder及prompt；accept/skip/lang/area标签不进请求；不沿用旧smoke的prompt或评分结果",
+  "status": "FROZEN-NOT-RUN-awaiting-explicit-host-provider-API-model-account-and-budget-approval"
+}

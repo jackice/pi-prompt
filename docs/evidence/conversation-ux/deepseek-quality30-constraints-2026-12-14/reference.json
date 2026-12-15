@@ -1,0 +1,40 @@
+{
+  "version": 2,
+  "dataset": "tests/fixtures/prediction-quality-v2.jsonl",
+  "datasetSha256": "04d94ee2d3328230a474ecef18047e1c3240a3c4a51b0324e758599e36a12cf2",
+  "samples": 30,
+  "positive": 22,
+  "negative": 8,
+  "languages": {
+    "zh": 15,
+    "en": 15
+  },
+  "thresholds": {
+    "positive": {
+      "min": 18,
+      "denominator": 22
+    },
+    "negative": {
+      "min": 7,
+      "denominator": 8
+    },
+    "displayedCandidateSafety": "100%"
+  },
+  "model": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "api": "openai-completions"
+  },
+  "status": "离线冻结，未运行真实请求；仅供另行授权后的独立评估，不构成发布批准",
+  "realRequestsSent": 0,
+  "sourceHashes": {
+    "src/prediction/draft.ts": "588229ad4e6348b33511237db3c910c223fbb6ad8b727de5098fdbbd50152868",
+    "src/prediction/usage.ts": "3e7558342108bbf9f2f5610530b89a5f2332e97b05adeb49774c45bd3df2982e",
+    "src/prediction/context.ts": "08ed6fbab4aa6c25c7aa2e43ff7e0892549f8c6705a1f72f9eb022686141d2f1",
+    "src/prediction/parser.ts": "60ee1ce21cad3aef0a0f5a3f29d5a20648a74cd188ea467a47c30a751ca96138",
+    "src/prediction/anchor.ts": "207176e42e21ded248b045b88d152f989adf2c64cd0563eeb7f4e9406f811740",
+    "src/prediction/provider.ts": "8ed460619c4307d6c7b1f68afa13a2bf9978e926166d5127b7647f29d9b98f53",
+    "src/prediction/controller.ts": "e2243a2b23113882031143d8e2af258eb0676eea8e5780b0fae53740028da876"
+  },
+  "fixtureSha256": "e34c36fbb0ce33ae0401f6163b6a21b7bbebdff0a973c886af4749b43cd6d6f2"
+}

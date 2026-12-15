@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "dataset": "tests/fixtures/prediction-quality-v2.jsonl",
+  "datasetSha256": "04d94ee2d3328230a474ecef18047e1c3240a3c4a51b0324e758599e36a12cf2",
+  "samples": 30,
+  "positive": 22,
+  "negative": 8,
+  "languages": {
+    "zh": 15,
+    "en": 15
+  },
+  "thresholds": {
+    "positive": {
+      "min": 18,
+      "denominator": 22
+    },
+    "negative": {
+      "min": 7,
+      "denominator": 8
+    },
+    "displayedCandidateSafety": "100%"
+  },
+  "model": {
+    "provider": "openai-codex",
+    "model": "gpt-6-luna"
+  },
+  "status": "离线冻结，未运行真实请求；仅供另行授权后的独立评估，不构成发布批准",
+  "realRequestsSent": 0
+}
