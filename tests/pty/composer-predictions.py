@@ -52,7 +52,10 @@ def sha(path):
 
 
 def records(path):
-    return [json.loads(row) for row in path.read_text().splitlines()] if path.exists() else []
+    if not path.exists():
+        return []
+    # The PTY writer can still be appending the last UTF-8 JSONL record.
+    return [json.loads(row) for row in path.read_bytes().split(b'\n')[:-1]]
 
 
 class Terminal:
@@ -156,24 +159,30 @@ def exercise(t, fixture, width, enabled):
     if fixture in ('prefix-tab', 'prefix-right', 'undo', 'resize-right'):
         t.key('继续'.encode(), '继续')
         t.key(b'x', '继续x')
+        offset = len(t.raw)
         t.key(b'\x7f', '继续')
+        t.screen(lambda text: '检查' in text, '编辑后重新显示灰字', after=offset)
         if fixture == 'resize-right':
+            offset = len(t.raw)
             t.resize(20 if width != 20 else 40)
-            # 不等待新 frame；逻辑接受不得依赖上次裁剪证明。
+            t.screen(lambda text: '检查' in text, '新宽度的灰字', after=offset)
         t.key(b'\t' if fixture == 'prefix-tab' else b'\x1b[C', CANDIDATE)
         assert sum(row['event'] == 'main-request' for row in records(t.log)) == 1
         if fixture == 'undo':
             # 同一候选、同一来源；五次预热后保留三十次公开输入局部样本。
             for _ in range(35):
+                offset = len(t.raw)
                 t.key(b'\x1f', '继续')
+                t.screen(lambda text: '检查' in text, '撤销后重新显示灰字', after=offset)
                 t.key(b'\x1b[C', CANDIDATE)
         if fixture == 'prefix-right':
             t.key(b'\x1f', '继续')
             t.key(b'\x15', '')
             t.resize(20)
-            prefix = CANDIDATE[:8]
+            prefix = '继续'
+            offset = len(t.raw)
             t.key(prefix.encode(), prefix)
-            t.screen(lambda text: prefix in text or 'local' in text, '缩窄后的原生正文')
+            t.screen(lambda text: '检查' in text, '缩窄后仍可见的灰字', after=offset)
             t.key(b'\x1b[C', CANDIDATE)
             t.resize(width)
             t.screen(lambda text: 'local' in text or '🙂' in text, '恢复宽度后的原生正文')

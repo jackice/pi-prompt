@@ -76,17 +76,43 @@ def main():
                             t.key('继续'.encode(), '继续')
                             offset = len(pty.records(t.log))
                             row['immediateReceipt'] = t.immediate(width, key)
-                            expected = CANDIDATE if enabled else '继续'
-                            event = t.event('handleInput', lambda r: r['data'] == key.decode() and r['text'] == expected, offset)
-                            row['acceptedText'] = event['text']; row['hostInputEvent'] = event
+                            event = t.event('handleInput', lambda r: r['data'] == key.decode(), offset)
+                            expected = event['text']
+                            # 内核已修改尺寸，不代表 Pi 在按键前已收到 resize 通知或完成重绘。
+                            assert expected in (('继续', CANDIDATE) if enabled else ('继续',))
+                            row['acceptedText'] = expected; row['hostInputEvent'] = event
                             assert row['immediateReceipt']['returnToWriteUs'] < 1000, 'runner 未及时发送按键'
                             # 先回到119列并观察真实正文，再恢复120；避免窄→原宽合并后
                             # diff renderer 无需重写同样正文，导致“新ANSI必须含全文”的假阴性。
                             recovery_offset = len(t.raw); t.resize(119)
                             t.screen(lambda s: expected in s, '119列恢复后的完整正文', after=recovery_offset)
+                            if enabled and expected == '继续':
+                                t.screen(lambda s: '检查合成测试结果' in s, '宽屏候选可见', after=recovery_offset)
+                                t.key(key, CANDIDATE)
+                                expected = CANDIDATE
                             recovery_offset = len(t.raw); t.resize(120)
                             recovered = t.screen(lambda s: expected in s, '恢复120列后的完整正文', after=recovery_offset)
                             row['recoveredScreen'] = recovered
+                            # 另测已确认的窄帧，而不是用 resize 与按键的竞争来猜是否可见。
+                            frame_end = b'\x1b[?2026l'
+                            ghost = b'\x1b[2m' + '继'.encode()
+                            offset = len(t.raw); t.key(b'\x15', '')
+                            if enabled:
+                                t.screen(lambda _: ghost in t.raw[offset:], '空草稿的宽屏灰字', after=offset)
+                            offset = len(t.raw); events_offset = len(pty.records(t.log))
+                            t.resize(6)
+                            t.event('terminal-resize', lambda r: r['columns'] == 6, after=events_offset)
+                            t.screen(lambda _: frame_end in t.raw[offset:], '6 列重绘', after=offset)
+                            narrow_frame = bytes(t.raw[offset:]).split(frame_end, 1)[0]
+                            assert ghost not in narrow_frame, '测试前提：6 列无可见候选'
+                            events_offset = len(pty.records(t.log)); t.send(key)
+                            hidden = t.event('handleInput', lambda r: r['data'] == key.decode(), after=events_offset)
+                            assert hidden['text'] == '', '隐藏候选不应填入草稿'
+                            row['hiddenFrameInputEvent'] = hidden
+                            offset = len(t.raw); t.resize(120)
+                            if enabled:
+                                t.screen(lambda _: ghost in t.raw[offset:], '恢复 120 列的灰字', after=offset)
+                                t.key(key, CANDIDATE)
                             events = pty.records(t.log)
                             assert sum(e['event'] == 'main-request' for e in events) == 1, '接受不得自动提交'
                             assert sum(e['event'] == 'prediction-request' for e in events) == int(enabled)

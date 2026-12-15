@@ -23,7 +23,7 @@ afterEach(async () => {
   vi.useRealTimers();
   delete process.env.PI_CODING_AGENT_DIR;
 });
-function harness(options: { enabled?: boolean; supports?: boolean; preset?: string;
+function harness(options: { enabled?: boolean; supports?: boolean; preset?: string; startWithoutModel?: boolean;
   metadata?: { customType?: string; parentId?: string | null; data?: unknown }; bridgeCount?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'prediction-integration-'));
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -35,6 +35,7 @@ function harness(options: { enabled?: boolean; supports?: boolean; preset?: stri
   let factory: ((tui: TUI, theme: EditorTheme, keys: KeybindingsManager) => BandEditor) | undefined;
   let editor: BandEditor | undefined;
   const render = vi.fn();
+  const terminal = { rows: 24, columns: 80 };
   const notify = vi.fn();
   const streamSimple = vi.fn(() => { throw new Error('不得调用真实注册表'); });
   const ctx = {
@@ -48,7 +49,7 @@ function harness(options: { enabled?: boolean; supports?: boolean; preset?: stri
       getEditorComponent: () => factory,
       setEditorComponent: (next: typeof factory) => {
         factory = next;
-        editor = next?.({ mode: 'fullscreen', terminal: { rows: 24, columns: 80 }, requestRender: render, hasOverlay: () => false } as unknown as TUI,
+        editor = next?.({ mode: 'fullscreen', terminal, requestRender: render, hasOverlay: () => false } as unknown as TUI,
           { borderColor: (text: string) => text, selectList: {} } as unknown as EditorTheme, { matches: () => false } as unknown as KeybindingsManager);
         if (editor) editor.focused = true;
       }, getEditorText: () => editor?.getText() ?? '', notify,
@@ -64,7 +65,13 @@ function harness(options: { enabled?: boolean; supports?: boolean; preset?: stri
   const deps = { provider: { supports: () => options.supports ?? true, run }, ledger, now: () => base + Date.now() };
   createExtension(pi, deps);
   const emit = (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx);
+  const model = ctx.model;
+  if (options.startWithoutModel) Object.assign(ctx, { model: undefined });
   emit('session_start');
+  const selectModel = () => {
+    Object.assign(ctx, { model });
+    emit('model_select');
+  };
   cleanups.push(() => { emit('session_shutdown'); rmSync(dir, { recursive: true, force: true }); });
   const appendMetadata = (id = 'm') => {
     entries.set(id, { type: 'custom', id, parentId: leaf, timestamp: '', customType: 'jackice.message-metrics.v1',
@@ -97,7 +104,8 @@ function harness(options: { enabled?: boolean; supports?: boolean; preset?: stri
     emit('turn_end', { message: finalAssistant, messageEntryId: 'a', outcome: 'completed' });
     emit('agent_settled', { aborted: false });
   };
-  return { run, ledger, outcome, round, emit, appendMetadata, streamSimple, notify, editor: () => editor!,
+  return { run, ledger, outcome, round, emit, appendMetadata, streamSimple, notify, terminal, selectModel, editor: () => editor!,
+    preset: (shape: string) => commands.get('prompt-ui')!('preset ' + shape, ctx as ExtensionCommandContext),
     status: async () => { await commands.get('prompt-ui')!('status', ctx as ExtensionCommandContext); return String(notify.mock.calls.at(-1)?.[0]); } };
 }
 
@@ -117,6 +125,61 @@ test('真实交互来源稳定结算后只做一次独立预测，派发后输�
   expect(h.streamSimple).not.toHaveBeenCalled();
   expect(await h.status()).toContain('requests=1');
   expect(await h.status()).toContain('physical=unknown');
+});
+test.each(['\u001b[C', '\t'])('不可见灰字不接受，部分可见仍可补全：%j', async key => {
+  const h = harness(); h.round(); await vi.advanceTimersByTimeAsync(150);
+  const candidate = '请重新运行验收测试';
+  h.outcome.resolve({ text: candidate }); await vi.advanceTimersByTimeAsync(0);
+  const editor = h.editor();
+  editor.setPaddingX(2);
+
+  // 首次绘制前，逻辑候选已可用，但不能被不可见地接受。
+  editor.handleInput(key);
+  expect(editor.getText()).toBe('');
+  expect(editor.render(80).join('')).toContain(candidate);
+
+  // resize 后立即发生的按键不能沿用旧宽屏的绘制凭证。
+  h.terminal.columns = 6;
+  editor.handleInput(key);
+  expect(editor.getText()).toBe('');
+  expect(editor.render(6).join('')).not.toContain('请');
+  editor.handleInput(key);
+  expect(editor.getText()).toBe('');
+
+  // 部分可见时保留完整后缀的接受语义。
+  h.terminal.columns = 10;
+  const clipped = editor.render(10).join('');
+  expect(clipped).toContain('请');
+  expect(clipped).not.toContain(candidate);
+  editor.handleInput(key);
+  expect(editor.getText()).toBe(candidate);
+  expect(h.run).toHaveBeenCalledTimes(1);
+});
+test('启动无模型，选模型后下一次有效问答恰好派发一次', async () => {
+  const h = harness({ startWithoutModel: true });
+  expect(await h.status()).toContain('predictions=unsupported');
+  h.selectModel();
+  expect(h.run).not.toHaveBeenCalled();
+  h.round();
+  await vi.advanceTimersByTimeAsync(150);
+  expect(h.run).toHaveBeenCalledTimes(1);
+  expect(h.ledger.started).toHaveBeenCalledTimes(1);
+  expect(h.run.mock.calls[0]?.[0].source.model).toBe('local');
+});
+test('启动无模型且功能未启用，选模型后仍不派发', async () => {
+  const h = harness({ startWithoutModel: true, enabled: false });
+  h.selectModel(); h.round(); await vi.advanceTimersByTimeAsync(150);
+  expect(h.run).not.toHaveBeenCalled();
+  expect(h.ledger.started).not.toHaveBeenCalled();
+});
+
+test('原生预设中选择模型，切回状态带后才启用原有补全配置', async () => {
+  const h = harness({ startWithoutModel: true, preset: 'native' });
+  h.selectModel();
+  expect(await h.status()).toContain('predictions=unsupported');
+  await h.preset('band');
+  h.round(); await vi.advanceTimersByTimeAsync(150);
+  expect(h.run).toHaveBeenCalledTimes(1);
 });
 test.each([{ enabled: false }, { supports: false }, { preset: 'native' }])('未许可 %j 不派发也不写 started', async options => {
   const h = harness(options); h.round(); await vi.advanceTimersByTimeAsync(150);
@@ -144,6 +207,7 @@ test('单一合法指标叶子可请求且指标数据永不进入预测payload'
   expect(h.run.mock.calls[0]?.[0].payload).not.toMatch(/METADATA_NEVER_SEND|telemetry|message-metrics/);
   h.editor().setText('先修');
   h.outcome.resolve({ text: '先修这两个问题，再复查' }); await vi.advanceTimersByTimeAsync(0);
+  expect(h.editor().render(80).join('')).toContain('这两个问题，再复查');
   h.editor().handleInput('\u001b[C');
   expect(h.editor().getText()).toBe('先修这两个问题，再复查');
   expect(h.streamSimple).not.toHaveBeenCalled();

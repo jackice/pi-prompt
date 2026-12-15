@@ -85,7 +85,7 @@ def environment(sandbox, report):
 def launch(sandbox, root, args, node, envbase, name, enabled, kind, terminal_class=pty.Terminal):
     case = sandbox / name; case.mkdir()
     for part in ['home', 'agent', 'sessions', 'cwd']: (case / part).mkdir()
-    (case / 'agent/settings.json').write_text(json.dumps({'quietStartup': True, 'radiusIntroShown': True}))
+    (case / 'agent/settings.json').write_text(json.dumps({'quietStartup': True, 'radiusIntroShown': True, **({'editorPaddingX': 2} if kind == 'resize' else {})}))
     (case / 'agent/pi-prompt.json').write_text(json.dumps({'composerPredictions': {'enabled': enabled}, 'sessionTitle': {'autoName': False}}))
     log = case / 'events.jsonl'
     env = {**envbase, 'HOME': str(case / 'home'), 'PI_CODING_AGENT_DIR': str(case / 'agent'),

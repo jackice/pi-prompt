@@ -237,6 +237,7 @@ describe("BandEditor", () => {
     const replace = vi.spyOn(editor, "setText");
     const submit = vi.fn();
     editor.onSubmit = submit;
+    editor.render(40);
     editor.handleInput(key);
     expect(editor.getText()).toBe("继续检查测试结果");
     expect(insert).toHaveBeenCalledExactlyOnceWith("检查测试结果");
@@ -249,14 +250,13 @@ describe("BandEditor", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it("裁剪、零空间和未绘制都不阻止完整逻辑接受", () => {
-    for (const width of [undefined, 8, 5]) {
-      const { editor } = predicted();
-      editor.setText("继续");
-      if (width !== undefined) editor.render(width);
-      editor.handleInput("\x1b[C");
-      expect(editor.getText()).toBe("继续检查测试结果");
-    }
+  it.each([undefined, 5, 11])("只有当前帧可见时才接受：%j", width => {
+    const { editor } = predicted();
+    editor.setText("继续");
+    const painted = width === undefined ? "" : editor.render(width).join("");
+    expect(painted.includes("检查")).toBe(width === 11);
+    editor.handleInput("\x1b[C");
+    expect(editor.getText()).toBe(width === 11 ? "继续检查测试结果" : "继续");
   });
 
   it("普通偏离、host setText、清空后候选仍可复显", () => {
@@ -267,12 +267,16 @@ describe("BandEditor", () => {
     expect(stripTerminalSequences(editor.render(40).join(""))).toContain("检查测试结果");
     editor.setText("");
     editor.handleInput("\t");
+    expect(editor.getText()).toBe("");
+    editor.render(40);
+    editor.handleInput("\t");
     expect(editor.getText()).toBe("继续检查测试结果");
   });
 
   it("来源和焦点失效、光标非末尾时不接受", () => {
     const { editor, binding } = predicted();
     editor.setText("继续");
+    editor.render(40);
     binding.isCurrent = () => false;
     editor.handleInput("\t");
     expect(editor.getText()).toBe("继续");
@@ -290,6 +294,7 @@ describe("BandEditor", () => {
     const { editor } = predicted();
     const extension = vi.fn(() => true);
     editor.onExtensionShortcut = extension;
+    editor.render(40);
     editor.handleInput("\t");
     expect(extension).toHaveBeenCalledTimes(1);
     expect(editor.getText()).toBe("");
@@ -297,12 +302,13 @@ describe("BandEditor", () => {
     const action = vi.fn();
     editor.onAction("app.model.select", action);
     const keys = { matches: (data: string, name: string) => data === "\t" && name === "app.model.select" } as unknown as KeybindingsManager;
-    const app = new BandEditor({ requestRender() {} } as unknown as TUI, { borderColor: (s: string) => s } as EditorTheme, keys, {
+    const app = new BandEditor({ mode: "fullscreen", terminal: { rows: 24, columns: 40 }, requestRender() {} } as unknown as TUI, { borderColor: (s: string) => s } as EditorTheme, keys, {
       renderTitle: () => "", renderBands: () => ({ status: "" }), prefix: () => "> ", ascii: () => true,
       prediction: { candidate: () => "继续", isCurrent: () => true },
     });
     app.focused = true;
     app.onAction("app.model.select", action);
+    app.render(40);
     app.handleInput("\t");
     expect(action).toHaveBeenCalledTimes(1);
     expect(app.getText()).toBe("");
@@ -324,6 +330,7 @@ describe("BandEditor", () => {
     editor.handleInput("\x1b[200~");
     editor.handleInput("\x1b[20");
     editor.handleInput("1~");
+    editor.render(40);
     editor.handleInput("\t");
     expect(editor.getText()).toBe("继续检查测试结果");
   });
@@ -351,15 +358,20 @@ describe("BandEditor", () => {
   it("公开插入失败沿原错误路径传播且不重试", () => {
     const { editor } = predicted();
     const insert = vi.spyOn(editor, "insertTextAtCursor").mockImplementationOnce(() => { throw new Error("插入失败"); });
+    editor.render(40);
     expect(() => editor.handleInput("\t")).toThrow("插入失败");
     expect(insert).toHaveBeenCalledTimes(1);
     expect(editor.getText()).toBe("");
+    editor.handleInput("\t");
+    expect(insert).toHaveBeenCalledTimes(1);
+    editor.render(40);
     editor.handleInput("\t");
     expect(editor.getText()).toBe("继续检查测试结果");
   });
 
   it.each(["\x1b[1;2C", "\x1b[1;1:2C", "\x1b[1;1:3C"])("修饰、重复与释放键不触发预测：%j", key => {
     const { editor } = predicted();
+    editor.render(40);
     editor.handleInput(key);
     expect(editor.getText()).toBe("");
   });

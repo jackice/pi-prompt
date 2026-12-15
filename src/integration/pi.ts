@@ -148,7 +148,8 @@ export class PromptExtension {
     this.pi.on("model_select", (_event, ctx) => {
       this.retirePrediction(ctx);
       const runtime = this.runtime;
-      if (!runtime) return;
+      if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      this.startPrediction(runtime, ctx);
       this.refreshData(ctx, runtime);
       runtime.scheduler.requestNow();
     });
@@ -404,8 +405,10 @@ export class PromptExtension {
       runtime.ctx.ui.getEditorComponent() === runtime.factory;
   }
 
-  private startPrediction(runtime: Runtime): void {
-    if (!runtime.config.composerPredictions.enabled || !runtime.factory || !this.predictionHost(runtime.ctx)) return;
+  private startPrediction(runtime: Runtime, ctx = runtime.ctx): void {
+    // A session can start before a model is selected. Initialize once when it becomes eligible.
+    if (runtime.predictionMessages || !runtime.config.composerPredictions.enabled ||
+        !runtime.factory || !this.predictionHost(ctx)) return;
     runtime.predictionMessages = new WeakMap();
     runtime.predictionAmbiguous = false;
     this.prediction ??= new PredictionController({
@@ -795,6 +798,7 @@ export class PromptExtension {
     if (runtime) {
       runtime.configRevision++;
       if (!this.installEditor(runtime)) return;
+      this.startPrediction(runtime, ctx);
       this.watchConversation(runtime);
       runtime.scheduler.requestNow();
     }

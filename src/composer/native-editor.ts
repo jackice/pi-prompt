@@ -35,6 +35,7 @@ function nextToken(kind: string): string {
 export class BandEditor extends CustomEditor {
   private capture: CaptureState | undefined;
   private lastFrame: FrameResult | undefined;
+  private paintedPrediction: { suffix: string; draft: string; columns: number; padding: number } | undefined;
   private workingStatus: WorkingStatus;
   private readonly source: BandEditorSource;
   private readonly nativeKeys: KeybindingsManager;
@@ -103,8 +104,13 @@ export class BandEditor extends CustomEditor {
       for (const action of this.actionHandlers.keys()) {
         if (this.nativeKeys.matches(input, action)) return false;
       }
+      const painted = this.paintedPrediction;
+      // The previous frame is not evidence of visibility after a resize or a draft edit.
+      if (!painted || painted.columns !== this.tui.terminal.columns ||
+          painted.padding !== this.getPaddingX() || painted.draft !== this.getText()) return false;
       const suffix = this.predictionSuffix();
-      if (suffix === undefined) return false;
+      if (suffix === undefined || suffix !== painted.suffix) return false;
+      this.paintedPrediction = undefined;
       this.insertingPrediction = true;
       try {
         this.insertTextAtCursor(suffix);
@@ -140,7 +146,11 @@ export class BandEditor extends CustomEditor {
       text += segment;
       cells += width;
     }
-    if (text) rows[index] = row.slice(0, start) + "\x1b[2m" + text + "\x1b[22m" + tail.slice(cells);
+    if (!text || cells === 0) return;
+    rows[index] = row.slice(0, start) + "\x1b[2m" + text + "\x1b[22m" + tail.slice(cells);
+    this.paintedPrediction = {
+      suffix, draft: this.getText(), columns: this.tui.terminal.columns, padding: this.getPaddingX(),
+    };
   }
 
   private renderHeading(width: number): string {
@@ -166,6 +176,7 @@ export class BandEditor extends CustomEditor {
 
   override render(width: number): string[] {
     this.lastFrame = undefined;
+    this.paintedPrediction = undefined;
     const choice = choosePrefix(width, this.getPaddingX(), [this.source.prefix(), ">", ""]);
     if (!choice) {
       return super.render(width);

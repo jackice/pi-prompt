@@ -119,6 +119,7 @@ export default async function (pi: ExtensionAPI) {
       });
       return undefined;
     });
+    if (geometry) process.stdout.on('resize', () => log('terminal-resize', { columns: process.stdout.columns }));
     log('ready', { enabled, geometry, rss: process.memoryUsage().rss });
   });
   pi.on('input', event => log('public-input', { text: event.text, source: event.source }));
