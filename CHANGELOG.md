@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Resolve the configured agent directory to its real path before opening the prediction ledger, supporting symlinked agent directories without relaxing descendant symlink checks or private file permissions.
+- Pin the resolved directory for each ledger instance so retargeting an entry symlink cannot redirect an active ledger.
+
 ## 0.5.1
 
 - Remove fixed Pi version and model allowlists for opt-in predictions. Keep public capability checks, current-model identity validation, default-off configuration, isolated requests and existing safety limits.

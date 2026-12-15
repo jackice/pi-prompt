@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, stat, mkdir, symlink, writeFile, realpath } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, mkdir, symlink, writeFile, realpath, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPredictionLedger, aggregatePredictionUsage } from '../../src/prediction/usage.js';
@@ -24,6 +24,48 @@ test('异步串行追加且 started 返回前已持久化，权限仅属主可�
   expect((await stat(join(agentDir, 'pi-prompt'))).mode & 0o777).toBe(0o700);
   expect((await stat(dir)).mode & 0o777).toBe(0o700);
   expect((await stat(join(dir, 'session-1-instance-1.jsonl'))).mode & 0o777).toBe(0o600);
+});
+
+test.each(['agent', 'parent'])('允许%s入口链接但账本仍写入真实目录', async target => {
+  const { agentDir, dir } = await fixture();
+  const alias = join(agentDir, 'alias');
+  await symlink(agentDir, alias);
+  const entry = target === 'agent' ? alias : join(alias, 'nested');
+  if (target === 'parent') await mkdir(join(agentDir, 'nested'));
+  const ledger = createPredictionLedger({ agentDir: entry, instanceId: 'instance-1' });
+  await ledger.started(record);
+  const actualDir = target === 'agent' ? dir : join(agentDir, 'nested/pi-prompt/prediction-usage');
+  expect((await rows(actualDir))[0].status).toBe('started');
+  expect((await stat(actualDir)).mode & 0o777).toBe(0o700);
+});
+
+test('入口链接改向不改变已启动账本的真实位置', async () => {
+  const { agentDir, dir } = await fixture();
+  const alias = join(agentDir, 'alias');
+  const other = join(agentDir, 'other');
+  await mkdir(other);
+  await symlink(agentDir, alias);
+  const ledger = createPredictionLedger({ agentDir: alias, instanceId: 'instance-1' });
+  await ledger.started(record);
+  await unlink(alias);
+  await symlink(other, alias);
+  await ledger.finished({ ...record, status: 'finished' });
+  expect((await rows(dir)).map(row => row.status)).toEqual(['started', 'finished']);
+  expect(await readdir(other)).toEqual([]);
+});
+
+test('解析入口后仍拒绝账本下级链接且不改变目标权限', async () => {
+  const { agentDir } = await fixture();
+  const alias = join(agentDir, 'alias');
+  const outside = join(agentDir, 'outside');
+  await mkdir(outside, { mode: 0o755 });
+  const mode = (await stat(outside)).mode;
+  await symlink(agentDir, alias);
+  await symlink(outside, join(agentDir, 'pi-prompt'));
+  const ledger = createPredictionLedger({ agentDir: alias });
+  await expect(ledger.started(record)).rejects.toThrow();
+  expect(await readdir(outside)).toEqual([]);
+  expect((await stat(outside)).mode).toBe(mode);
 });
 
 test('晚到可信计量仅追加一次且未知绝不变零', async () => {

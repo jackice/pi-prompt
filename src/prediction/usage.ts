@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, lstat, mkdir, open } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
 import type { PredictionLedger, PredictionRecord } from './controller.js';
 
@@ -42,7 +42,7 @@ async function verifyDirectories(path: string): Promise<void> {
 export function createPredictionLedger({ agentDir, instanceId = randomUUID() }: { agentDir: string; instanceId?: string }): PredictionLedger & { reconciled(record: LedgerRecord): Promise<void> } {
   safeId(instanceId);
   if (!isAbsolute(agentDir) || normalize(agentDir) !== agentDir || agentDir.includes('\0')) throw new Error('预测账本路径不安全');
-  const directory = join(agentDir, 'pi-prompt', 'prediction-usage');
+  let resolvedAgentDir: string | undefined;
   const requests = new Map<string, { sessionId: string; assistantEntryId: string; finished: boolean; known: boolean; reconciled: boolean }>();
   let queue = Promise.resolve();
   const files = new Set<string>();
@@ -69,8 +69,11 @@ export function createPredictionLedger({ agentDir, instanceId = randomUUID() }: 
         event[key] = value;
       }
     }
-    await verifyDirectories(agentDir);
-    for (const path of [join(agentDir, 'pi-prompt'), directory]) {
+    // 仅解析配置的可信入口；账本下级路径仍逐级拒绝链接，入口改向不重定向既有实例。
+    resolvedAgentDir ??= await realpath(agentDir);
+    await verifyDirectories(resolvedAgentDir);
+    const directory = join(resolvedAgentDir, 'pi-prompt', 'prediction-usage');
+    for (const path of [join(resolvedAgentDir, 'pi-prompt'), directory]) {
       try { await mkdir(path, { mode: 0o700 }); } catch (error) {
         if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
       }
