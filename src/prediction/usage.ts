@@ -45,7 +45,7 @@ export function createPredictionLedger({ agentDir, instanceId = randomUUID() }: 
   let resolvedAgentDir: string | undefined;
   const requests = new Map<string, { sessionId: string; assistantEntryId: string; finished: boolean; known: boolean; reconciled: boolean }>();
   let queue = Promise.resolve();
-  const files = new Set<string>();
+  const files = new Map<string, { dev: number; ino: number }>();
   async function append(record: LedgerRecord, status: EventStatus): Promise<void> {
     safeId(record.requestId); safeId(record.sessionId); safeId(record.assistantEntryId);
     const previous = requests.get(record.requestId);
@@ -87,6 +87,8 @@ export function createPredictionLedger({ agentDir, instanceId = randomUUID() }: 
     try {
       const info = await file.stat();
       if (!info.isFile() || info.nlink !== 1) throw new Error('预测账本文件不安全');
+      const original = files.get(path);
+      if (original && (original.dev !== info.dev || original.ino !== info.ino)) throw new Error('预测账本文件已被替换');
       await verifyDirectories(directory);
       const current = await lstat(path);
       if (current.isSymbolicLink() || current.dev !== info.dev || current.ino !== info.ino) throw new Error('预测账本文件已被替换');
@@ -96,7 +98,7 @@ export function createPredictionLedger({ agentDir, instanceId = randomUUID() }: 
       if (firstWrite) {
         const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
         try { await parent.sync(); } finally { await parent.close(); }
-        files.add(path);
+        files.set(path, { dev: info.dev, ino: info.ino });
       }
     } finally { await file.close(); }
     if (status === 'started') requests.set(record.requestId, { sessionId: record.sessionId, assistantEntryId: record.assistantEntryId, finished: false, known: false, reconciled: false });

@@ -137,6 +137,18 @@ test('终态必须对应同一请求来源，已知用量不被重复终态覆�
   expect((await rows(dir))).toHaveLength(1);
 });
 
+test('两次追加之间替换普通文件时拒绝且不写入替换文件', async () => {
+  const { ledger, dir } = await fixture();
+  await ledger.started(record);
+  const path = join(dir, 'session-1-instance-1.jsonl');
+  const original = await readFile(path, 'utf8');
+  await writeFile(join(dir, 'saved.jsonl'), original);
+  await unlink(path);
+  await writeFile(path, 'replacement\n');
+  await expect(ledger.finished({ ...record, status: 'finished' })).rejects.toThrow('被替换');
+  expect(await readFile(path, 'utf8')).toBe('replacement\n');
+});
+
 test('同一显式实例不能复用已有文件，避免两个进程共享写序', async () => {
   const { ledger, agentDir, dir } = await fixture();
   await ledger.started(record);

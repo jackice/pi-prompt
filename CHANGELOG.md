@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- Pin each prediction ledger file's device and inode after its first durable write. Reject later appends if the file was rotated or replaced, preventing terminal events from being written without their original request start.
+
 ## 0.5.2
 
 - Resolve the configured agent directory to its real path before opening the prediction ledger, supporting symlinked agent directories without relaxing descendant symlink checks or private file permissions.
