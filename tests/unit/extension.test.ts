@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ExtensionAPI, ExtensionContext, InputEvent, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEvent, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import type * as CodingAgent from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { displayWidth } from "@jackice/pi-ui";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
@@ -11,6 +12,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BandEditor } from "../../src/composer/native-editor.ts";
 import { createExtension } from "../../src/integration/pi.ts";
 
+
+vi.mock("@earendil-works/pi-coding-agent", async importOriginal => ({
+  ...await importOriginal<typeof CodingAgent>(), VERSION: "1.9.1",
+}));
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 type EditorFactory = (tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => BandEditor;
 
@@ -512,5 +517,99 @@ describe("自动命名", () => {
     emit("input", input(), current.ctx);
     expect(pi.setSessionName).toHaveBeenCalledTimes(autoName ? 1 : 0);
     expect(current.factory()).toBeUndefined();
+  });
+});
+
+describe("预测配置重载安全", () => {
+  it.each([
+    '{"shape":"invalid","composerPredictions":{"enabled":false}}',
+    '{"shape":"invalid","composerPredictions":{"enabled":true}}',
+    '{"shape":"invalid"}',
+    '{"composerPredictions":{"enabled":"true"}}',
+    'null',
+    '{',
+    '{}',
+  ])("曾启用后加载 %s 不得保留旧 opt-in", async (nextConfig) => {
+    const path = join(agentDir, "pi-prompt.json");
+    writeFileSync(path, JSON.stringify({ shape: "native", sessionTitle: { autoName: false }, composerPredictions: { enabled: true } }));
+    const { pi, emit, commands } = createApi();
+    createExtension(pi);
+    const session = createSession(cwd, "prediction-reload");
+    const notify = vi.spyOn(session.ctx.ui, "notify");
+    emit("session_start", {}, session.ctx);
+    const command = commands.get("prompt-ui");
+    if (!command) throw new Error("未注册状态命令");
+    await command("status", session.ctx as ExtensionCommandContext);
+    expect(notify.mock.calls.at(-1)?.[0]).toContain("predictions=unsupported");
+    writeFileSync(path, nextConfig);
+    emit("session_shutdown", {}, session.ctx);
+    emit("session_start", {}, session.ctx);
+    await command("status", session.ctx as ExtensionCommandContext);
+    expect(notify.mock.calls.at(-1)?.[0]).toContain("predictions=off");
+    if (nextConfig.includes('"shape":"invalid"') || nextConfig === "null" || nextConfig === "{") {
+      expect(notify.mock.calls.at(-1)?.[0]).toContain("shape=native");
+      emit("input", { type: "input", text: "请修复登录接口", source: "interactive" }, session.ctx);
+      expect(pi.setSessionName).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("预测热路径来源读取", () => {
+  it("running 不读取来源，offered 绘制与接受各复核一次且拒绝无事件的模型替换", async () => {
+    vi.useFakeTimers();
+    const session = createSession(cwd, "prediction-hot-path");
+    const { pi, emit } = createApi();
+    const outcome = Promise.withResolvers<{ text: string }>();
+    const run = vi.fn(() => outcome.promise);
+    const user = { role: "user", content: "请审阅修改", timestamp: 1 };
+    const assistant = { role: "assistant", content: [{ type: "text", text: "需要复核" }], stopReason: "stop", timestamp: 2 };
+    const entries: Record<string, unknown> = {
+      u: { id: "u", parentId: null, type: "message", message: user },
+      a: { id: "a", parentId: "u", type: "message", message: assistant },
+    };
+    const leaf = vi.fn(() => "a");
+    const entry = vi.fn((id: string) => entries[id]);
+    Object.assign(session.ctx.sessionManager, { getLeafId: leaf, getEntry: entry });
+    Object.assign(session.ctx, {
+      model: { id: "local", provider: "fixture", api: "fixture-api", name: "local" },
+      modelRegistry: { streamSimple() { throw new Error("禁止真实供应商"); } },
+      hasPendingMessages: () => false,
+    });
+    writeFileSync(join(agentDir, "pi-prompt.json"), JSON.stringify({ composerPredictions: { enabled: true }, conversationTimer: { enabled: false } }));
+    createExtension(pi, { provider: { supports: () => true, run }, ledger: { started: async () => {}, finished: async () => {} } });
+    try {
+      emit("session_start", {}, session.ctx);
+      const editor = session.factory()!({ ...tui, hasOverlay: () => false } as TUI, editorTheme, keybindings);
+      editor.focused = true;
+      emit("input", { source: "interactive", text: user.content }, session.ctx);
+      emit("before_agent_start", { messageType: "user", prompt: user.content }, session.ctx);
+      emit("agent_start", {}, session.ctx);
+      emit("message_start", { message: user }, session.ctx);
+      emit("message_end", { message: user }, session.ctx);
+      emit("message_end", { message: assistant }, session.ctx);
+      emit("turn_end", { message: assistant, messageEntryId: "a", outcome: "completed" }, session.ctx);
+      emit("agent_settled", { aborted: false }, session.ctx);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(run).toHaveBeenCalledTimes(1);
+      leaf.mockClear(); entry.mockClear();
+      editor.render(80);
+      expect(leaf).not.toHaveBeenCalled();
+      outcome.resolve({ text: "继续复核结果" });
+      await vi.advanceTimersByTimeAsync(0);
+      leaf.mockClear(); entry.mockClear();
+      expect(stripTerminalSequences(editor.render(80).join(""))).toContain("继续复核结果");
+      expect(leaf).toHaveBeenCalledTimes(1);
+      expect(entry).toHaveBeenCalledExactlyOnceWith("a");
+      Object.assign(session.ctx, { model: { ...session.ctx.model } });
+      leaf.mockClear();
+      editor.handleInput("\x1b[C");
+      expect(editor.getText()).toBe("");
+      expect(leaf).toHaveBeenCalledTimes(1);
+    } finally {
+      emit("session_shutdown", {}, session.ctx);
+      outcome.resolve({ text: "" });
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+    }
   });
 });

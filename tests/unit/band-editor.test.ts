@@ -2,7 +2,7 @@ import { displayWidth } from "@jackice/pi-ui";
 import { CURSOR_MARKER, stripTerminalSequences } from "@earendil-works/pi-tui";
 import type { EditorTheme, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
 import type { KeybindingsManager } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { BandEditor } from "../../src/composer/native-editor.ts";
 
@@ -12,6 +12,7 @@ function createEditor(
   prefix = "╰─ ",
   title: string | (() => string) = "~/dev/pi-prompt",
   detail?: string,
+  prediction?: { candidate(): string | null; isCurrent(): boolean },
 ) {
   const tui = {
     mode: "fullscreen",
@@ -28,6 +29,7 @@ function createEditor(
     renderTitle: typeof title === "function" ? title : () => title,
     prefix: () => prefix,
     ascii: () => false,
+    ...(prediction ? { prediction } : {}),
   });
 }
 
@@ -192,5 +194,194 @@ describe("BandEditor", () => {
     editor.setText("a");
     const rows = editor.render(40);
     expect(displayWidth(rows[1] ?? "")).toBeLessThanOrEqual(40);
+  });
+
+  function predicted(candidate = "继续检查测试结果") {
+    const binding = { candidate: () => candidate, isCurrent: () => true };
+    const editor = createEditor("", 24, "> ", "", undefined, binding);
+    editor.focused = true;
+    return { editor, binding };
+  }
+
+  it("尚无候选时绘制与接受不读取来源，候选到达后每次仍即时复核", () => {
+    const binding = { candidate: vi.fn<() => string | null>(() => null), isCurrent: vi.fn(() => true) };
+    const editor = createEditor("", 24, "> ", "", undefined, binding);
+    editor.focused = true;
+    editor.render(40);
+    editor.handleInput("\x1b[C");
+    expect(editor.getText()).toBe("");
+    expect(binding.isCurrent).not.toHaveBeenCalled();
+    binding.candidate.mockReturnValue("继续检查");
+    expect(stripTerminalSequences(editor.render(40).join(""))).toContain("继续检查");
+    binding.isCurrent.mockReturnValue(false);
+    editor.handleInput("\x1b[C");
+    expect(editor.getText()).toBe("");
+    expect(binding.isCurrent).toHaveBeenCalledTimes(2);
+  });
+
+  it("前缀灰字仅占余宽且不改变草稿与行数", () => {
+    const { editor } = predicted("继续检查👨‍👩‍👧‍👦测试");
+    editor.setText("继续");
+    const rows = editor.render(11);
+    expect(stripTerminalSequences(rows[2] ?? "")).toContain("继续 检查");
+    expect(rows).toHaveLength(3);
+    expect(rows.every(row => displayWidth(row) <= 11)).toBe(true);
+    expect(editor.getText()).toBe("继续");
+    expect(rows.join("")).not.toContain("👨");
+  });
+
+  it.each(["\t", "\x1b[C"])("普通接受键补完整后缀且一次 undo 保留前缀：%j", key => {
+    const { editor } = predicted();
+    editor.setText("继续");
+    const insert = vi.spyOn(editor, "insertTextAtCursor");
+    const replace = vi.spyOn(editor, "setText");
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput(key);
+    expect(editor.getText()).toBe("继续检查测试结果");
+    expect(insert).toHaveBeenCalledExactlyOnceWith("检查测试结果");
+    expect(replace).not.toHaveBeenCalled();
+    editor.handleInput(key);
+    expect(insert).toHaveBeenCalledTimes(1);
+    editor.handleInput("\x1f");
+    expect(editor.getText()).toBe("继续");
+    expect(stripTerminalSequences(editor.render(40).join(""))).toContain("继续 检查测试结果");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("裁剪、零空间和未绘制都不阻止完整逻辑接受", () => {
+    for (const width of [undefined, 8, 5]) {
+      const { editor } = predicted();
+      editor.setText("继续");
+      if (width !== undefined) editor.render(width);
+      editor.handleInput("\x1b[C");
+      expect(editor.getText()).toBe("继续检查测试结果");
+    }
+  });
+
+  it("普通偏离、host setText、清空后候选仍可复显", () => {
+    const { editor } = predicted();
+    editor.setText("不匹配");
+    expect(stripTerminalSequences(editor.render(40).join(""))).not.toContain("检查");
+    editor.setText("继续");
+    expect(stripTerminalSequences(editor.render(40).join(""))).toContain("检查测试结果");
+    editor.setText("");
+    editor.handleInput("\t");
+    expect(editor.getText()).toBe("继续检查测试结果");
+  });
+
+  it("来源和焦点失效、光标非末尾时不接受", () => {
+    const { editor, binding } = predicted();
+    editor.setText("继续");
+    binding.isCurrent = () => false;
+    editor.handleInput("\t");
+    expect(editor.getText()).toBe("继续");
+    binding.isCurrent = () => true;
+    editor.focused = false;
+    editor.handleInput("\x1b[C");
+    expect(editor.getText()).toBe("继续");
+    editor.focused = true;
+    editor.handleInput("\x1b[D");
+    editor.handleInput("\t");
+    expect(editor.getText()).toBe("继续");
+  });
+
+  it("扩展和应用快捷键先于预测且只处理一次", () => {
+    const { editor } = predicted();
+    const extension = vi.fn(() => true);
+    editor.onExtensionShortcut = extension;
+    editor.handleInput("\t");
+    expect(extension).toHaveBeenCalledTimes(1);
+    expect(editor.getText()).toBe("");
+    delete editor.onExtensionShortcut;
+    const action = vi.fn();
+    editor.onAction("app.model.select", action);
+    const keys = { matches: (data: string, name: string) => data === "\t" && name === "app.model.select" } as unknown as KeybindingsManager;
+    const app = new BandEditor({ requestRender() {} } as unknown as TUI, { borderColor: (s: string) => s } as EditorTheme, keys, {
+      renderTitle: () => "", renderBands: () => ({ status: "" }), prefix: () => "> ", ascii: () => true,
+      prediction: { candidate: () => "继续", isCurrent: () => true },
+    });
+    app.focused = true;
+    app.onAction("app.model.select", action);
+    app.handleInput("\t");
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(app.getText()).toBe("");
+  });
+
+  it("分块 paste 的 Tab 和 Right 字节只走一次原生正文", () => {
+    const { editor } = predicted();
+    const insert = vi.spyOn(editor, "insertTextAtCursor");
+    editor.handleInput("\x1b[200~");
+    editor.handleInput("\t");
+    editor.handleInput("\x1b[C");
+    editor.handleInput("\x1b[201~");
+    expect(editor.getText()).toBe("    [C");
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  it("paste 结束标记跨块后恢复预测接受", () => {
+    const { editor } = predicted();
+    editor.handleInput("\x1b[200~");
+    editor.handleInput("\x1b[20");
+    editor.handleInput("1~");
+    editor.handleInput("\t");
+    expect(editor.getText()).toBe("继续检查测试结果");
+  });
+
+  it("同块 paste 的接受键字节不是接受操作", () => {
+    const { editor } = predicted();
+    editor.handleInput("\x1b[200~\t\x1b[C\x1b[201~");
+    expect(editor.getText()).toBe("    [C");
+  });
+
+  it("Enter 仅提交真实草稿，未绑定预测不改变普通输入", () => {
+    const { editor } = predicted();
+    editor.setText("继续");
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("继续");
+    const native = createEditor();
+    native.handleInput("原生");
+    native.handleInput("\t");
+    native.handleInput("\x1b[C");
+    expect(native.getText()).toBe("原生");
+  });
+
+  it("公开插入失败沿原错误路径传播且不重试", () => {
+    const { editor } = predicted();
+    const insert = vi.spyOn(editor, "insertTextAtCursor").mockImplementationOnce(() => { throw new Error("插入失败"); });
+    expect(() => editor.handleInput("\t")).toThrow("插入失败");
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(editor.getText()).toBe("");
+    editor.handleInput("\t");
+    expect(editor.getText()).toBe("继续检查测试结果");
+  });
+
+  it.each(["\x1b[1;2C", "\x1b[1;1:2C", "\x1b[1;1:3C"])("修饰、重复与释放键不触发预测：%j", key => {
+    const { editor } = predicted();
+    editor.handleInput(key);
+    expect(editor.getText()).toBe("");
+  });
+
+  it("原生补全菜单优先于预测", async () => {
+    vi.useFakeTimers();
+    try {
+      const { editor, binding } = predicted();
+      editor.setText("继续");
+      const candidate = vi.spyOn(binding, "candidate").mockReturnValue("");
+      editor.setAutocompleteProvider({
+        getSuggestions: async () => ({ prefix: "继续", items: [{ value: "native", label: "native" }, { value: "other", label: "other" }] }),
+        applyCompletion: (_lines, _line, _col, item) => ({ lines: [item.value], cursorLine: 0, cursorCol: item.value.length }),
+      });
+      editor.handleInput("\t");
+      await vi.runAllTimersAsync();
+      expect(editor.isShowingAutocomplete()).toBe(true);
+      candidate.mockRestore();
+      editor.handleInput("\t");
+      expect(editor.getText()).toBe("native");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

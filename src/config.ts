@@ -43,6 +43,7 @@ export interface PromptConfig {
   brand: { text: string };
   sessionTitle: { autoName: boolean };
   conversationTimer: { enabled: boolean };
+  composerPredictions: { enabled: boolean };
   footerMode: FooterMode;
   segments: { left: SegmentId[]; right: SegmentId[] };
   metaSegments: SegmentId[];
@@ -83,6 +84,7 @@ const NATIVE_BASE: PromptConfig = {
   brand: { text: "φ" },
   sessionTitle: { autoName: true },
   conversationTimer: { enabled: true },
+  composerPredictions: { enabled: false },
   footerMode: "native",
   segments: { left: ["brand", "model"], right: ["token_rate"] },
   metaSegments: [],
@@ -210,6 +212,16 @@ function mergeBase(footerMode: FooterMode, raw: Record<string, unknown>, errors:
     config.conversationTimer.enabled = asBoolean(raw.conversationTimer.enabled, "conversationTimer.enabled", errors, config.conversationTimer.enabled);
   } else if (raw.conversationTimer !== undefined) {
     errors.push("conversationTimer 必须是对象");
+  }
+  if (raw.composerPredictions !== undefined) {
+    const prediction = raw.composerPredictions;
+    if (!isRecord(prediction) ||
+        Object.keys(prediction).some((key) => key !== "enabled") ||
+        (prediction.enabled !== undefined && typeof prediction.enabled !== "boolean")) {
+      errors.push("composerPredictions 必须仅含布尔 enabled；预测已关闭（已忽略）");
+    } else {
+      config.composerPredictions.enabled = prediction.enabled === true;
+    }
   }
   if (raw.shape !== undefined) {
     if (raw.shape === "band" || raw.shape === "native" || raw.shape === "borderless") config.shape = raw.shape;
@@ -346,7 +358,10 @@ export function loadConfig(path: string): LoadedConfig {
   }
   try {
     const raw: unknown = JSON.parse(text);
-    return { ...resolveConfig(raw), source: "file", path };
+    const resolved = resolveConfig(raw);
+    resolved.errors = resolved.errors.map((error) =>
+      error.startsWith("composerPredictions") ? `${path}: ${error}` : error);
+    return { ...resolved, source: "file", path };
   } catch {
     return {
       config: defaultConfig("native"),

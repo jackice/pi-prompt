@@ -3,6 +3,24 @@ import { describe, expect, it } from "vitest";
 import { defaultConfig, resolveConfig, usesGit } from "../../src/config.ts";
 
 describe("config", () => {
+  it("预测只接受显式启用，缺失字段保持关闭", () => {
+    expect(resolveConfig({}).config).toHaveProperty("composerPredictions.enabled", false);
+    expect(resolveConfig({ composerPredictions: {} }).config).toHaveProperty("composerPredictions.enabled", false);
+    expect(resolveConfig({ composerPredictions: { enabled: true } }).config).toHaveProperty("composerPredictions.enabled", true);
+    expect(resolveConfig({ composerPredictions: { enabled: false } }).config).toHaveProperty("composerPredictions.enabled", false);
+  });
+
+  it.each([null, [], true, { enabled: "true" }, { enabled: null }, { enabled: true, model: "unsafe" }])(
+    "非法预测配置 %j 只关闭预测，不破坏其它配置",
+    (composerPredictions) => {
+      const result = resolveConfig({ brand: { text: "ok" }, composerPredictions });
+      expect(result.config).toHaveProperty("composerPredictions.enabled", false);
+      expect(result.config.brand.text).toBe("ok");
+      expect(result.hardError).toBe(false);
+      expect(result.errors).toEqual([expect.stringContaining("composerPredictions")]);
+    },
+  );
+
   it("旧配置和缺省字段启用自动命名，接受显式 true/false", () => {
     expect(resolveConfig({}).config.sessionTitle.autoName).toBe(true);
     expect(resolveConfig({ sessionTitle: {} }).config.sessionTitle.autoName).toBe(true);

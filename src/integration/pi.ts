@@ -1,8 +1,10 @@
 import { hostname as osHostname } from "node:os";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import {
   getAgentDir,
+  VERSION,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionContext,
@@ -30,6 +32,20 @@ import type { ContextFacts, PromptFacts, UsageFacts } from "../status/facts.ts";
 import { RenderScheduler } from "../status/scheduler.ts";
 import { PromptStore } from "../status/store.ts";
 import { buildUsageLedger, formatCapacity, formatTokens } from "../status/usage.ts";
+import { buildPredictionContext, type PredictionEntry } from "../prediction/context.ts";
+import { PredictionController, type PredictionLedger } from "../prediction/controller.ts";
+import { parsePrediction } from "../prediction/parser.ts";
+import { createRegistryPredictionProvider, type PredictionProvider, type PredictionSource } from "../prediction/provider.ts";
+import { createPredictionLedger } from "../prediction/usage.ts";
+import { resolvePredictionAnchor } from "../prediction/anchor.ts";
+
+export interface PredictionIntegrationDependencies {
+  provider: PredictionProvider;
+  ledger: PredictionLedger;
+  now?: () => number;
+}
+
+type PredictionOrigin = "direct" | "forwarded" | "unknown";
 
 type EditorFactoryFn = (tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => EditorComponent;
 type OwnedFactory = EditorFactoryFn & { __piPromptOwner?: string };
@@ -59,6 +75,13 @@ interface Runtime {
   conversation?: { startMono: number; frozenMs?: number } | undefined;
   conversationInterval?: NodeJS.Timeout | undefined;
   lastRateAt: number;
+  editor?: BandEditor | undefined;
+  predictionMessages?: WeakMap<object, PredictionOrigin>;
+  predictionInput?: { text: string; origin: PredictionOrigin; approved: boolean } | undefined;
+  predictionAmbiguous?: boolean;
+  predictionCanRun?: boolean;
+  predictionAnchor?: string | undefined;
+  predictionRun?: { source: PredictionSource; leafId: string; model: NonNullable<ExtensionContext["model"]>; thinking: string | undefined } | undefined;
 }
 
 function markFactory(factory: EditorFactoryFn): void {
@@ -78,9 +101,17 @@ export class PromptExtension {
   private haveValidConfig = false;
   private readonly notified = new Set<string>();
   private runtime: Runtime | undefined;
+  private prediction: PredictionController | undefined;
+  private readonly predictionDependencies: PredictionIntegrationDependencies | undefined;
+  private readonly predictionProvider: PredictionProvider;
+  private readonly predictionInstance = randomUUID();
+  private predictionSequence = 0;
 
-  constructor(pi: ExtensionAPI) {
+  constructor(pi: ExtensionAPI, dependencies?: PredictionIntegrationDependencies) {
     this.pi = pi;
+    this.predictionDependencies = dependencies;
+    this.predictionProvider = dependencies?.provider ??
+      createRegistryPredictionProvider({ getContext: () => this.runtime?.ctx, hostVersion: VERSION });
     this.configPath = join(getAgentDir(), CONFIG_FILE);
     this.applyConfig(loadConfig(this.configPath), false);
   }
@@ -88,7 +119,22 @@ export class PromptExtension {
   register(): void {
     this.pi.on("session_start", (_event, ctx) => this.start(ctx));
     this.pi.on("session_shutdown", () => this.stop());
-    this.pi.on("input", (event, ctx) => this.maybeNameSession(event, ctx));
+    this.pi.on("input", (event, ctx) => {
+      this.observePredictionInput(event, ctx);
+      this.maybeNameSession(event, ctx);
+    });
+    this.pi.on("before_agent_start", (event, ctx) => this.preparePredictionInput(event, ctx));
+    this.pi.on("message_start", (event, ctx) => this.observePredictionMessage(event.message, ctx));
+    this.pi.on("turn_end", (event, ctx) => {
+      const runtime = this.runtime;
+      if (!runtime?.predictionMessages || !sameSession(ctx, runtime.ctx)) return;
+      runtime.predictionAnchor = "messageEntryId" in event && typeof event.messageEntryId === "string" &&
+        "outcome" in event && event.outcome === "completed" ? event.messageEntryId : undefined;
+    });
+    const retire = (_event: unknown, ctx: ExtensionContext) => this.retirePrediction(ctx);
+    this.pi.on("session_before_tree", retire);
+    this.pi.on("session_before_switch", retire);
+    this.pi.on("session_before_fork", retire);
     this.pi.on("session_info_changed", (event, ctx) => {
       const runtime = this.runtime;
       if (!runtime || !sameSession(ctx, runtime.ctx) || ctx.sessionManager.getSessionId() !== runtime.sessionId) return;
@@ -100,12 +146,14 @@ export class PromptExtension {
       runtime.scheduler.requestNow();
     });
     this.pi.on("model_select", (_event, ctx) => {
+      this.retirePrediction(ctx);
       const runtime = this.runtime;
       if (!runtime) return;
       this.refreshData(ctx, runtime);
       runtime.scheduler.requestNow();
     });
     this.pi.on("thinking_level_select", (_event, ctx) => {
+      this.retirePrediction(ctx);
       const runtime = this.runtime;
       if (!runtime) return;
       this.refreshData(ctx, runtime);
@@ -114,6 +162,7 @@ export class PromptExtension {
     this.pi.on("agent_start", (_event, ctx) => {
       const runtime = this.runtime;
       if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      this.retirePrediction(ctx);
       if (runtime.config.conversationTimer.enabled) {
         // 重试、压缩恢复及队列续跑在同一最终结算前会再次触发 agent_start。
         if (!runtime.conversation || runtime.conversation.frozenMs !== undefined) {
@@ -131,13 +180,16 @@ export class PromptExtension {
       if (!runtime || event.message.role !== "assistant") return;
       this.sampleRate(runtime, event.message);
     });
-    this.pi.on("message_end", (_event, ctx) => {
+    this.pi.on("message_end", (event, ctx) => {
       const runtime = this.runtime;
       if (!runtime) return;
       this.refreshData(ctx, runtime);
+      if (runtime.predictionMessages && sameSession(ctx, runtime.ctx) && event.message.role === "assistant") {
+        runtime.predictionMessages.set(event.message, "direct");
+      }
       runtime.scheduler.requestThrottled();
     });
-    this.pi.on("agent_settled", (_event, ctx) => {
+    this.pi.on("agent_settled", (event, ctx) => {
       const runtime = this.runtime;
       if (!runtime || !sameSession(ctx, runtime.ctx)) return;
       if (runtime.conversation && runtime.conversation.frozenMs === undefined) {
@@ -149,6 +201,7 @@ export class PromptExtension {
       runtime.store.update({ runtime: { phase: "idle", durationMs: duration } });
       this.refreshData(ctx, runtime);
       runtime.scheduler.requestNow();
+      this.schedulePrediction(event.aborted, ctx);
     });
     this.pi.on("tool_execution_end", (_event, ctx) => {
       const runtime = this.runtime;
@@ -157,7 +210,8 @@ export class PromptExtension {
       if (runtime.config.git.refresh === "event") runtime.git?.refresh(false);
       runtime.scheduler.requestThrottled();
     });
-    this.pi.on("session_before_compact", () => {
+    this.pi.on("session_before_compact", (_event, ctx) => {
+      this.retirePrediction(ctx);
       const runtime = this.runtime;
       if (!runtime) return;
       runtime.store.update({ runtime: { ...runtime.store.get().runtime, phase: "compacting" } });
@@ -200,6 +254,9 @@ export class PromptExtension {
       this.haveValidConfig = true;
     } else if (!this.haveValidConfig) {
       this.config = defaultConfig("native");
+    }
+    if (loaded.hardError) {
+      this.config = { ...this.config, composerPredictions: { enabled: false } };
     }
     if (notify) this.reportConfigErrors();
   }
@@ -247,6 +304,7 @@ export class PromptExtension {
       if (editorAvailable) this.installEmptyFooter(runtime);
       else if (this.config.shape === "native") this.warnEditorConflict(ctx);
     }
+    this.startPrediction(runtime);
     if (usesGit(this.config)) this.startGit(runtime);
     if (usesClockSegment(this.config)) {
       runtime.scheduler.requestNow();
@@ -257,6 +315,7 @@ export class PromptExtension {
     const runtime = this.runtime;
     if (!runtime) return;
     this.runtime = undefined;
+    this.prediction?.dispose();
     this.stopConversationWatch(runtime);
     runtime.store.dispose();
     runtime.scheduler.dispose();
@@ -290,14 +349,21 @@ export class PromptExtension {
 
     const factory: EditorFactoryFn = (tui, editorTheme, keybindings) => {
       runtime.tui = tui;
-      return new BandEditor(tui, editorTheme, keybindings, {
+      const editor = new BandEditor(tui, editorTheme, keybindings, {
         renderTitle: (columns) => this.renderTitle(runtime, columns),
         renderBands: (width) => this.renderBands(runtime, width),
         prefix: () => runtime.config.shape === "borderless"
           ? (runtime.config.icons === "ascii" ? "> " : "❯ ")
           : runtime.config.prefix,
         ascii: () => runtime.config.icons === "ascii",
+        ...(runtime.config.composerPredictions.enabled ? { prediction: {
+          // getCandidate 对非空候选即时复核来源；running 无候选时不必重复读取会话树。
+          candidate: () => this.isPredictionOwner(runtime) ? this.prediction?.getCandidate() ?? null : null,
+          isCurrent: () => this.isPredictionOwner(runtime) && !runtime.tui?.hasOverlay(),
+        } } : {}),
       });
+      runtime.editor = editor;
+      return editor;
     };
     markFactory(factory);
     runtime.factory = factory;
@@ -323,6 +389,153 @@ export class PromptExtension {
         },
       };
     });
+  }
+
+  private predictionHost(ctx: ExtensionContext): boolean {
+    return VERSION === "1.9.1" && ctx.mode === "tui" && !!ctx.model &&
+      !!ctx.modelRegistry && "streamSimple" in ctx.modelRegistry && typeof ctx.modelRegistry.streamSimple === "function" &&
+      typeof ctx.sessionManager.getEntry === "function" && typeof ctx.sessionManager.getLeafId === "function" &&
+      typeof ctx.hasPendingMessages === "function" && !!ctx.sessionManager.getSessionFile();
+  }
+
+  private isPredictionOwner(runtime: Runtime): boolean {
+    return this.runtime === runtime && runtime.config.enabled && runtime.config.composerPredictions.enabled &&
+      runtime.config.shape !== "native" && !!runtime.factory && !!runtime.editor &&
+      runtime.ctx.ui.getEditorComponent() === runtime.factory;
+  }
+
+  private startPrediction(runtime: Runtime): void {
+    if (!runtime.config.composerPredictions.enabled || !runtime.factory || !this.predictionHost(runtime.ctx)) return;
+    runtime.predictionMessages = new WeakMap();
+    runtime.predictionAmbiguous = false;
+    this.prediction ??= new PredictionController({
+      enabled: true,
+      provider: this.predictionProvider,
+      ledger: this.predictionDependencies?.ledger ?? createPredictionLedger({ agentDir: getAgentDir() }),
+      ...(this.predictionDependencies?.now ? { now: this.predictionDependencies.now } : {}),
+      eligible: source => this.predictionSourceCurrent(source),
+      canDispatch: () => {
+        const current = this.runtime;
+        return !!current && this.isPredictionOwner(current) && !!current.editor?.focused && !current.tui?.hasOverlay() &&
+          current.ctx.isIdle() && !current.ctx.hasPendingMessages() && current.editor.getText() === "";
+      },
+      parse: text => parsePrediction({ stopReason: "stop", content: [{ type: "text", text }] }),
+      onChange: () => this.runtime?.scheduler.requestNow(),
+      diagnostic: code => {
+        const message = `pi-prompt 预测诊断: ${code}`;
+        if (this.notified.has(message)) return;
+        this.notified.add(message);
+        this.runtime?.ctx.ui.notify(message, "warning");
+      },
+    });
+    this.prediction.setEnabled(true);
+  }
+
+  private retirePrediction(ctx: ExtensionContext): void {
+    const runtime = this.runtime;
+    if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+    runtime.predictionAnchor = undefined;
+    runtime.predictionRun = undefined;
+    this.prediction?.invalidate();
+  }
+
+  private observePredictionInput(event: InputEvent, ctx: ExtensionContext): void {
+    const runtime = this.runtime;
+    if (!runtime?.predictionMessages || !sameSession(ctx, runtime.ctx)) return;
+    this.retirePrediction(ctx);
+    if (runtime.predictionInput) runtime.predictionAmbiguous = true;
+    runtime.predictionCanRun = false;
+    runtime.predictionInput = Buffer.byteLength(event.text) <= 12 * 1024
+      ? { text: event.text, origin: event.source === "interactive" ? "direct" : "forwarded", approved: !!event.streamingBehavior }
+      : undefined;
+  }
+
+  private preparePredictionInput(event: unknown, ctx: ExtensionContext): void {
+    const runtime = this.runtime;
+    if (!runtime?.predictionMessages || !sameSession(ctx, runtime.ctx)) return;
+    const input = runtime.predictionInput;
+    const user = objectRecord(event) && event.messageType === "user";
+    if (input) input.approved = user && event.prompt === input.text && !runtime.predictionAmbiguous;
+    runtime.predictionCanRun = !!input?.approved && input.origin === "direct";
+    if (!user) runtime.predictionInput = undefined;
+  }
+
+  private observePredictionMessage(message: unknown, ctx: ExtensionContext): void {
+    const runtime = this.runtime;
+    if (!runtime?.predictionMessages || !sameSession(ctx, runtime.ctx) || !objectRecord(message)) return;
+    if (message.role === "assistant") {
+      runtime.predictionMessages.set(message, "direct");
+    } else if (message.role === "user") {
+      const input = runtime.predictionInput;
+      const origin = input?.approved && !runtime.predictionAmbiguous && predictionText(message.content) === input.text
+        ? input.origin : "unknown";
+      runtime.predictionMessages.set(message, origin);
+      runtime.predictionCanRun = origin === "direct";
+      runtime.predictionInput = undefined;
+    }
+  }
+
+  private predictionSourceCurrent(source: PredictionSource): boolean {
+    const runtime = this.runtime;
+    const run = runtime?.predictionRun;
+    if (!runtime || !run || run.source.identity !== source.identity) return false;
+    try {
+      const leafId = runtime.ctx.sessionManager.getLeafId();
+      return this.isPredictionOwner(runtime) && runtime.ctx.sessionManager.getSessionId() === source.sessionId &&
+        leafId === run.leafId && !!resolvePredictionAnchor({
+          leafId, assistantEntryId: source.assistantEntryId, getEntry: id => runtime.ctx.sessionManager.getEntry(id),
+        }) && runtime.ctx.model === run.model &&
+        runtime.ctx.model.provider === source.provider && runtime.ctx.model.id === source.model &&
+        runtime.ctx.model.api === source.api && safeThinking(this.pi) === run.thinking &&
+        runtime.ctx.sessionManager.getEntry(source.assistantEntryId)?.type === "message";
+    } catch {
+      return false;
+    }
+  }
+
+  private schedulePrediction(aborted: boolean, ctx: ExtensionContext): void {
+    const runtime = this.runtime;
+    const anchor = runtime?.predictionAnchor;
+    if (!runtime?.predictionMessages || !this.prediction || !sameSession(ctx, runtime.ctx)) return;
+    try {
+      const model = ctx.model;
+      if (aborted || !anchor || !model || !runtime.predictionCanRun || runtime.predictionAmbiguous ||
+          !this.isPredictionOwner(runtime) || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+      const tip = resolvePredictionAnchor({
+        leafId: ctx.sessionManager.getLeafId(), assistantEntryId: anchor, getEntry: id => ctx.sessionManager.getEntry(id),
+      });
+      if (!tip) return;
+      const source: PredictionSource = {
+        sessionId: runtime.sessionId, assistantEntryId: anchor,
+        identity: `${this.predictionInstance}:${++this.predictionSequence}`,
+        provider: model.provider, model: model.id, api: model.api, hostVersion: VERSION,
+      };
+      if (!this.predictionProvider.supports(source)) return;
+      let remainingReads = 128 - tip.metadataVisits;
+      const snapshot = buildPredictionContext({ leafId: anchor, assistantEntryId: anchor, getEntry: id => {
+        if (remainingReads-- <= 0) return undefined;
+        const entry = ctx.sessionManager.getEntry(id);
+        if (!entry) return undefined;
+        const result: PredictionEntry = { id: entry.id, parentId: entry.parentId, type: entry.type };
+        if (entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant")) {
+          const message = entry.message;
+          result.message = {
+            role: message.role, content: message.content,
+            origin: runtime.predictionMessages?.get(message) ?? "unknown",
+            ...(message.role === "assistant" ? { stopReason: message.stopReason } : {}),
+          };
+        }
+        return result;
+      } });
+      if (!snapshot) return;
+      runtime.predictionRun = { source, leafId: tip.leafId, model, thinking: safeThinking(this.pi) };
+      this.prediction.settled(source, snapshot.userMessage);
+    } catch {
+      this.prediction.invalidate();
+    } finally {
+      runtime.predictionInput = undefined;
+      runtime.predictionAmbiguous = false;
+    }
   }
 
   private startGit(runtime: Runtime): void {
@@ -554,6 +767,7 @@ export class PromptExtension {
   }
 
   private applyPreset(target: string | undefined, ctx: ExtensionCommandContext): void {
+    this.retirePrediction(ctx);
     const shape = target === "band" || target === "native" || target === "borderless" ? target : undefined;
     if (!shape) {
       ctx.ui.notify("用法: /prompt-ui preset band|native|borderless", "warning");
@@ -595,6 +809,15 @@ export class PromptExtension {
     const footer = this.config.footerMode === "none" && !runtime?.footerData ? "none (未安装)" : this.config.footerMode;
     lines.push(`shape=${this.config.shape} · footer=${footer} · separator=${this.config.separator} · icons=${this.config.icons}`);
     lines.push(`config=${this.configPath} (${this.configSource})`);
+    const prediction = this.prediction?.status();
+    const predictionState = !this.config.enabled || !this.config.composerPredictions.enabled ? "off"
+      : !runtime || !this.predictionHost(ctx) || !runtime.factory ||
+        !this.predictionProvider.supports({
+          sessionId: runtime.sessionId, assistantEntryId: runtime.predictionAnchor ?? "pending",
+          identity: this.predictionInstance, hostVersion: VERSION,
+          ...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, api: ctx.model.api } : {}),
+        }) ? "unsupported" : prediction?.reason ?? "idle";
+    lines.push(`predictions=${predictionState} · requests=${prediction?.requests ?? 0} · known=${prediction?.known ?? 0} · unknown=${prediction?.unknown ?? 0} · provider-calls=${prediction?.providerCalls ?? 0} · physical=unknown · internal-retries=unknown`);
     if (facts) {
       const model = facts.model ? `${facts.model.provider ?? "?"}/${facts.model.id}${facts.model.thinking ? ` ${facts.model.thinking}` : ""}` : "unknown";
       lines.push(`model=${model}`);
@@ -651,8 +874,22 @@ function safeThinking(pi: ExtensionAPI): string | undefined {
   }
 }
 
-export function createExtension(pi: ExtensionAPI): PromptExtension {
-  const extension = new PromptExtension(pi);
+export function createExtension(pi: ExtensionAPI, dependencies?: PredictionIntegrationDependencies): PromptExtension {
+  const extension = new PromptExtension(pi, dependencies);
   extension.register();
   return extension;
+}
+
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function predictionText(content: unknown): string | undefined {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  let text = "";
+  for (const block of content) {
+    if (objectRecord(block) && block.type === "text" && typeof block.text === "string") text += block.text;
+  }
+  return text;
 }

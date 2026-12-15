@@ -48,6 +48,7 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
   "brand": { "text": "φ" },
   "sessionTitle": { "autoName": true },
   "conversationTimer": { "enabled": true },
+  "composerPredictions": { "enabled": false },
   "footerMode": "native",
   "segments": {
     "left": ["brand", "model"],
@@ -74,6 +75,20 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
 - `segments.left` and `segments.right` select the main status band's fields. With `footerMode: "none"`, `metaSegments` merges fields into that band, and `detailSegments` puts fields on a separate line above the input. The detail line is omitted when none of its fields can be displayed. A field appears once: explicitly placed main-band fields take priority, then detail fields, then metadata.
 - With `icons=ascii`, the prefix and brand must be ASCII; separators and the gauge use ASCII glyphs.
 - The Git provider starts only when a `git` segment is in use or `git.enabled` is `true`.
+
+### 下一步补全（0.5.0 自行试用）
+
+`composerPredictions.enabled` 默认关闭，仅接受显式布尔值。非法字段会关闭预测并报告配置错误；加载其它硬错误时也会单独关闭预测，其它字段仍按原策略保留上一份有效配置，不会继承旧的预测启用状态。
+
+已接入单候选灰字、前缀续显和独立请求计量。草稿是建议的单行严格前缀且光标在末尾时，Tab/Right 只补入完整剩余文本；原生补全优先，Enter 才提交真实草稿，undo 可恢复接受前的前缀。窄屏灰字会裁剪，但接受仍补入完整后缀；不保证中文输入法开始组字时隐藏灰字，组字由终端/OS 处理。
+
+**仅开放 Pi 1.9.1 + `deepseek/deepseek-flash`（`openai-completions`）供自行试用，不代表质量通过验收。** 使用该模型，并设置 `"composerPredictions": { "enabled": true }` 后重新加载扩展。会通过 Pi 的现有认证向当前供应商发送少量近期对话，产生额外请求与可能的费用；默认关闭且关闭时零预测请求，其它组合保持 unsupported。
+
+已知限制：最新开发集正类 15/22、负类弃权 6/8，未达门槛；候选可能重复已答、角色错位或不准确，接受后务必检查，Enter 才提交。官方 Pi 1.9.1 在极窄视口接受宽字符可能崩溃，避免该场景。DeepSeek 未证明来源的 usage 记为 unknown，不当作免费或零用量。此次由用户明确接受这些限制后发布，非质量签收。
+
+`/prompt-ui status` 显示 off、unsupported 或运行/阻断/账本错误状态，以及逻辑请求、已知/未知用量与 provider 调用数；未观测的物理请求和内部重试为 unknown。独立日志位于 agentDir 下 `pi-prompt/prediction-usage/`，不记录对话或候选正文。未知历史来源会保守跳过，不能从角色或相同文本猜测来源。
+
+与指标扩展共存时，仅把紧邻该助手、精确绑定同一回复的单条已知指标记录视为元数据；指标内容不会进入预测。其它新消息、未知自定义记录或分支变化仍撤销资格，不追溯猜测旧助手。
 
 ### Session names
 

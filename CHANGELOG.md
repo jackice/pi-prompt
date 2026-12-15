@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- Enable opt-in predictions for Pi 1.9.1 with deepseek/deepseek-flash only, at the user's explicit request for self-testing. Quality gates remain failed (15/22 positive, 6/8 negative); this release does not claim quality acceptance. Predictions remain disabled by default and may consume additional provider quota.
+- Keep the known Pi 1.9.1 extremely narrow viewport crash limitation documented; no global host patch is installed.
+
+- 新增默认关闭的 `composerPredictions.enabled` 配置；非法预测字段仅关闭预测并提示配置路径。
+- 接入 OMP 风格单候选灰字：前缀续显、Tab/Right 补完整后缀、原生撤销与补全优先，窄屏裁剪显示；新增独立安全计量日志。仅授权的 DeepSeek 组合允许显式启用试用。
+- 配置重载遇到硬错误时单独关闭预测，不再保留旧的启用状态；其它配置继续沿用原策略。`/prompt-ui status` 显示预测关闭或尚不支持。
+- 修正下一步补全与消息指标共存时始终跳过的问题：仅允许紧邻且绑定同一回复的已知指标记录，继续拒绝未知叶子和额外条目链，指标内容不进入预测上下文。
+
 ## 0.4.3
 
 - Use `@jackice/pi-ui ^0.11.6` so Pi installations keep one UI copy instead of nesting an older one under the status band.

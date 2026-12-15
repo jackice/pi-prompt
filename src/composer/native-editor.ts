@@ -1,5 +1,8 @@
 import { CustomEditor, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, type EditorTheme, type TuiMouseEvent, type TuiMouseEventResult, type TUI } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, isKeyRelease, isKeyRepeat, matchesKey, renderFakeCursor, type EditorTheme, type TuiMouseEvent, type TuiMouseEventResult, type TUI } from "@earendil-works/pi-tui";
+import { displayWidth } from "@jackice/pi-ui";
+
+import { matchPredictionDraft } from "../prediction/draft.ts";
 
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 
@@ -8,6 +11,7 @@ export interface BandEditorSource {
   renderBands(width: number): { status: string; detail?: string | undefined };
   prefix(): string;
   ascii(): boolean;
+  prediction?: { candidate(): string | null; isCurrent(): boolean };
 }
 
 interface CaptureState {
@@ -20,6 +24,8 @@ interface CaptureState {
 type WorkingStatus = Parameters<CustomEditor["setWorkingStatusIndicator"]>[0];
 
 let tokenCounter = 0;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const emptyCursor = CURSOR_MARKER + renderFakeCursor(" ");
 
 function nextToken(kind: string): string {
   tokenCounter++;
@@ -31,10 +37,15 @@ export class BandEditor extends CustomEditor {
   private lastFrame: FrameResult | undefined;
   private workingStatus: WorkingStatus;
   private readonly source: BandEditorSource;
+  private readonly nativeKeys: KeybindingsManager;
+  private predictionPaste = false;
+  private predictionPasteTail = "";
+  private insertingPrediction = false;
 
   constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, source: BandEditorSource) {
     super(tui, theme, keybindings, { embedWorkingStatus: true });
     this.source = source;
+    this.nativeKeys = keybindings;
   }
 
   getFrame(): FrameResult | undefined {
@@ -44,6 +55,92 @@ export class BandEditor extends CustomEditor {
   override setWorkingStatusIndicator(indicator: WorkingStatus): void {
     super.setWorkingStatusIndicator(indicator);
     this.workingStatus = indicator;
+  }
+
+  private predictionSuffix(): string | undefined {
+    const prediction = this.source.prediction;
+    if (!prediction || !this.focused) return undefined;
+    const candidate = prediction.candidate();
+    if (candidate === null || !prediction.isCurrent()) return undefined;
+    const draft = this.getText();
+    const cursor = this.getCursor();
+    return matchPredictionDraft({
+      candidate,
+      draft,
+      cursorAtEnd: cursor.line === 0 && cursor.col === draft.length,
+      hasSelection: false, // Pi 公开编辑器没有原生草稿选区 API。
+      autocompleteOpen: this.isShowingAutocomplete(),
+    });
+  }
+
+  override handleInput(data: string): void {
+    if (!this.source.prediction || this.insertingPrediction) {
+      super.handleInput(data);
+      return;
+    }
+    // 只跟踪公开 bracketed-paste 边界；正文及分块原样交给宿主，不读私有 buffer。
+    const paste = this.predictionPaste || data.includes("\x1b[200~");
+    if (paste) {
+      const endBoundary = this.predictionPasteTail + data.slice(0, 5);
+      this.predictionPaste = !data.includes("\x1b[201~") && !endBoundary.includes("\x1b[201~");
+      this.predictionPasteTail = this.predictionPaste ? (this.predictionPasteTail + data.slice(-5)).slice(-5) : "";
+    }
+    const shortcut = this.onExtensionShortcut;
+    const acceptKey = !paste && !isKeyRepeat(data) && !isKeyRelease(data) &&
+      (matchesKey(data, "tab") || matchesKey(data, "right"));
+    if (!acceptKey) {
+      super.handleInput(data);
+      return;
+    }
+    // 借用公开扩展快捷键入口，确保宿主先调用原 handler，且每个输入只调用一次。
+    this.onExtensionShortcut = (input) => {
+      if (shortcut?.(input)) return true;
+      if (this.nativeKeys.matches(input, "app.clipboard.pasteImage") ||
+        this.nativeKeys.matches(input, "app.interrupt") ||
+        this.nativeKeys.matches(input, "app.exit") ||
+        this.nativeKeys.matches(input, "tui.editor.historyPrevious") ||
+        this.nativeKeys.matches(input, "tui.editor.historyNext")) return false;
+      for (const action of this.actionHandlers.keys()) {
+        if (this.nativeKeys.matches(input, action)) return false;
+      }
+      const suffix = this.predictionSuffix();
+      if (suffix === undefined) return false;
+      this.insertingPrediction = true;
+      try {
+        this.insertTextAtCursor(suffix);
+        this.tui.requestRender();
+      } finally {
+        this.insertingPrediction = false;
+      }
+      return true;
+    };
+    try {
+      super.handleInput(data);
+    } finally {
+      if (shortcut) this.onExtensionShortcut = shortcut;
+      else delete this.onExtensionShortcut;
+    }
+  }
+
+  private paintPrediction(frame: FrameResult, rows: string[]): void {
+    const suffix = this.predictionSuffix();
+    if (suffix === undefined) return;
+    const index = frame.rows.findIndex((row, i) => frame.mapping[i]?.kind === "input" && row.includes(emptyCursor));
+    const row = frame.rows[index];
+    if (row === undefined) return;
+    const start = row.indexOf(emptyCursor) + emptyCursor.length;
+    const tail = row.slice(start);
+    if (!/^ *$/.test(tail)) return;
+    const available = Math.max(0, tail.length - this.getPaddingX());
+    let text = "";
+    let cells = 0;
+    for (const { segment } of graphemes.segment(suffix)) {
+      const width = displayWidth(segment);
+      if (cells + width > available) break;
+      text += segment;
+      cells += width;
+    }
+    if (text) rows[index] = row.slice(0, start) + "\x1b[2m" + text + "\x1b[22m" + tail.slice(cells);
   }
 
   private renderHeading(width: number): string {
@@ -133,8 +230,14 @@ export class BandEditor extends CustomEditor {
       return super.render(width);
     }
 
-    this.lastFrame = frame;
-    return [...frame.rows];
+    const rows = [...frame.rows];
+    if (this.source.prediction) {
+      this.paintPrediction(frame, rows);
+      this.lastFrame = { ...frame, rows };
+    } else {
+      this.lastFrame = frame;
+    }
+    return rows;
   }
 
   override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
