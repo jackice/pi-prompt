@@ -26,29 +26,22 @@ export interface PredictionProvider {
   run(request: { requestId: string; source: PredictionSource; payload: string; signal: AbortSignal }): Promise<PredictionResult>;
 }
 
-/** 用户批准的试用组合；不代表模型质量通过发布验收。 */
-export const VERIFIED_PREDICTION_COMBINATIONS = Object.freeze([
-  Object.freeze({ provider: 'deepseek', model: 'deepseek-flash', api: 'openai-completions' }),
-]);
-
 export function createRegistryPredictionProvider(options: {
   getContext: () => ExtensionContext | undefined;
   hostVersion: string;
 }): PredictionProvider {
   const supports = (source: PredictionSource): boolean => {
-    // 开发依赖 1.7 的静态声明不能替代实装 1.9.1 的公开能力与逐组合证明。
-    if (options.hostVersion !== '1.9.1' || source.hostVersion !== options.hostVersion) return false;
+    if (source.hostVersion !== options.hostVersion) return false;
     const ctx = options.getContext();
     if (!ctx?.model || typeof ctx.modelRegistry?.streamSimple !== 'function') return false;
     if (ctx.model.provider !== source.provider || ctx.model.id !== source.model || ctx.model.api !== source.api) return false;
-    return VERIFIED_PREDICTION_COMBINATIONS.some(combination =>
-      combination.provider === source.provider && combination.model === source.model && combination.api === source.api);
+    return true;
   };
   return {
     supports,
     async run(request) {
       // run 本身也是许可边界；不得依赖调用方之前的 supports 结果。
-      if (!supports(request.source)) throw new Error('尚无经过验证的预测供应商组合');
+      if (!supports(request.source)) throw new Error('预测宿主能力不可用或当前模型身份已变化');
       const ctx = options.getContext();
       if (!ctx?.model || ctx.model.provider !== request.source.provider || ctx.model.id !== request.source.model ||
           ctx.model.api !== request.source.api || typeof ctx.modelRegistry?.streamSimple !== 'function') {

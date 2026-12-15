@@ -392,7 +392,7 @@ export class PromptExtension {
   }
 
   private predictionHost(ctx: ExtensionContext): boolean {
-    return VERSION === "1.9.1" && ctx.mode === "tui" && !!ctx.model &&
+    return ctx.mode === "tui" && !!ctx.model &&
       !!ctx.modelRegistry && "streamSimple" in ctx.modelRegistry && typeof ctx.modelRegistry.streamSimple === "function" &&
       typeof ctx.sessionManager.getEntry === "function" && typeof ctx.sessionManager.getLeafId === "function" &&
       typeof ctx.hasPendingMessages === "function" && !!ctx.sessionManager.getSessionFile();

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Remove fixed Pi version and model allowlists for opt-in predictions. Keep public capability checks, current-model identity validation, default-off configuration, isolated requests and existing safety limits.
+- Unverified hosts and models are available for user testing only; this change does not claim compatibility or quality acceptance for every combination.
+
 ## 0.5.0
 
 - Enable opt-in predictions for Pi 1.9.1 with deepseek/deepseek-flash only, at the user's explicit request for self-testing. Quality gates remain failed (15/22 positive, 6/8 negative); this release does not claim quality acceptance. Predictions remain disabled by default and may consume additional provider quota.

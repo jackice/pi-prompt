@@ -25,30 +25,27 @@ const message = (text = '继续检查边界', stopReason: AssistantMessage['stop
 });
 
 describe('正式 registry 门禁', () => {
-  it('提供 factory 且空支持集合不会认证或派发，直接 run 也不能绕过', async () => {
+  it('来源与当前模型不一致时不会认证或派发，直接run也不能绕过', async () => {
     expect(providerModule).toHaveProperty('createRegistryPredictionProvider');
     const streamSimple = vi.fn();
     const auth = vi.fn();
     const context = { model, modelRegistry: { streamSimple, getApiKeyAndHeaders: auth } } as unknown as ExtensionContext;
     const provider = providerModule.createRegistryPredictionProvider({ getContext: () => context, hostVersion: '1.9.1' });
-    expect(provider.supports(source)).toBe(false);
-    await expect(provider.run(request())).rejects.toThrow();
+    expect(provider.supports({ ...source, model: 'different' })).toBe(false);
+    await expect(provider.run({ ...request(), source: { ...source, model: 'different' } })).rejects.toThrow();
     expect(streamSimple).not.toHaveBeenCalled();
     expect(auth).not.toHaveBeenCalled();
-    expect(providerModule.VERIFIED_PREDICTION_COMBINATIONS).toEqual([
-      { provider: 'deepseek', model: 'deepseek-flash', api: 'openai-completions' },
-    ]);
-    expect(Object.isFrozen(providerModule.VERIFIED_PREDICTION_COMBINATIONS)).toBe(true);
   });
 
-  it('只允许明确批准的DeepSeek试用组合且拒绝其它宿主', () => {
+  it.each(['1.7.0', '1.9.1', '2.0.0'])('版本%s按公开能力允许当前模型而非白名单', hostVersion => {
     const selected = { provider: 'deepseek', id: 'deepseek-flash', api: 'openai-completions' };
     const context = { model: selected, modelRegistry: { streamSimple: vi.fn() } } as unknown as ExtensionContext;
-    const candidate = { ...source, provider: selected.provider, model: selected.id, api: selected.api, hostVersion: '1.9.1' };
-    const provider = providerModule.createRegistryPredictionProvider({ getContext: () => context, hostVersion: '1.9.1' });
+    const candidate = { ...source, provider: selected.provider, model: selected.id, api: selected.api, hostVersion };
+    const provider = providerModule.createRegistryPredictionProvider({ getContext: () => context, hostVersion });
     expect(provider.supports(candidate)).toBe(true);
     expect(provider.supports({ ...candidate, model: 'other' })).toBe(false);
-    expect(provider.supports({ ...candidate, hostVersion: '1.9.2' })).toBe(false);
+    expect(provider.supports({ ...candidate, hostVersion: 'mismatched' })).toBe(false);
+    expect(provider.supports(source)).toBe(false);
   });
 
   it.each(['1.7.0', '1.9.0', '1.9.2', '1.9.1'])('宿主 %s 缺失公开能力时关闭', hostVersion => {
