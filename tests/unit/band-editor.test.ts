@@ -13,6 +13,7 @@ function createEditor(
   title: string | (() => string) = "~/dev/pi-prompt",
   detail?: string,
   prediction?: { candidate(): string | null; isCurrent(): boolean },
+  importMedia?: (paths: readonly string[]) => boolean,
 ) {
   const tui = {
     mode: "fullscreen",
@@ -30,6 +31,7 @@ function createEditor(
     prefix: () => prefix,
     ascii: () => false,
     ...(prediction ? { prediction } : {}),
+    ...(importMedia ? { importMedia } : {}),
   });
 }
 
@@ -51,6 +53,75 @@ function event(patch: Partial<TuiMouseEvent>): TuiMouseEvent {
 }
 
 describe("BandEditor", () => {
+  it("明确粘贴的媒体成为附件且保留原草稿，不提交路径", () => {
+    const imported = vi.fn(() => true);
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, imported);
+    editor.setText("请分析 ");
+    editor.handleInput("\x1b[200~/tmp/中文\\ 图片.png\x1b[201~");
+    expect(imported).toHaveBeenCalledWith(["/tmp/中文 图片.png"]);
+    expect(editor.getText()).toBe("请分析 ");
+  });
+
+  it("仅实际剪贴板回调后的一次公开插入可以接纳图片", () => {
+    const imported = vi.fn(() => true);
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, imported);
+    editor.insertTextAtCursor("/tmp/ordinary.png");
+    expect(imported).not.toHaveBeenCalled();
+    editor.setText("原草稿");
+    editor.onExtensionShortcut = () => { editor.onPasteImage?.(); return true; };
+    editor.onPasteImage = () => { editor.insertTextAtCursor("/tmp/剪贴板 图片.png"); };
+    editor.handleInput("\x16");
+    expect(imported).toHaveBeenCalledWith(["/tmp/剪贴板 图片.png"]);
+    expect(editor.getText()).toBe("原草稿");
+    editor.insertTextAtCursor("/tmp/next.png");
+    expect(imported).toHaveBeenCalledTimes(1);
+  });
+
+  it("普通Escape立即交给宿主且不吞随后文字", () => {
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, () => true);
+    const escape = vi.fn();
+    editor.onExtensionShortcut = data => { if (data === "\x1b") escape(); return false; };
+    editor.handleInput("\x1b");
+    expect(escape).toHaveBeenCalledTimes(1);
+    editor.handleInput("a");
+    expect(editor.getText()).toBe("a");
+  });
+
+  it("bash草稿中的路径保持文本，不转为模型附件", () => {
+    const imported = vi.fn(() => true);
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, imported);
+    editor.setText("!cat ");
+    editor.handleInput("\x1b[200~/tmp/image.png\x1b[201~");
+    expect(imported).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("!cat /tmp/image.png");
+  });
+
+  it("分块paste等待完整路径，截断超时回退宿主", () => {
+    vi.useFakeTimers();
+    try {
+      const imported = vi.fn(() => true);
+      const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, imported);
+      editor.handleInput("\x1b[200~/tmp/image");
+      expect(editor.getText()).toBe("");
+      editor.handleInput(".png\x1b[201~");
+      expect(imported).toHaveBeenCalledWith(["/tmp/image.png"]);
+      editor.handleInput("\x1b[200~truncated");
+      vi.advanceTimersByTime(1600);
+      editor.handleInput("\x1b[201~");
+      expect(editor.getText()).toBe("truncated");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("接纳失败或混合文字paste仍完整保留原输入", () => {
+    const imported = vi.fn(() => false);
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, imported);
+    editor.handleInput("\x1b[200~/tmp/image.png\x1b[201~");
+    expect(editor.getText()).toBe("/tmp/image.png");
+    editor.setText("");
+    editor.handleInput("\x1b[200~请分析 /tmp/image.png\x1b[201~");
+    expect(editor.getText()).toBe("请分析 /tmp/image.png");
+    expect(imported).toHaveBeenCalledTimes(1);
+  });
   it("用状态行替换顶边、移除底边并保留输入文本", () => {
     const editor = createEditor();
     editor.setText("hello");

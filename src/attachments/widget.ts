@@ -93,12 +93,16 @@ export class AttachmentGraphics {
     }
   }
 
-  factory(tui: TUI): Component {
+  factory(tui: TUI): Component & { dispose(): void } {
     // 对公开方法做结构探测，不访问旧宿主的私有渲染器。
     this.tui = { terminal: tui.terminal,
       ...("renderNow" in tui && typeof tui.renderNow === "function" ? { renderNow: () => tui.renderNow() } : {}) };
     this.captureTui?.(tui);
-    return { render: width => this.render(width), invalidate: () => {
+    return { render: width => this.render(width), dispose: () => {
+      if (this.closed || this.closing) return;
+      this.retire();
+      this.flush();
+    }, invalidate: () => {
       if (this.closed || this.closing || this.invalidationQueued) return;
       this.invalidationQueued = true;
       queueMicrotask(() => {

@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -113,6 +114,22 @@ export class AttachmentCommands {
     } catch {
       this.notify("附件操作被拒绝：数量已达上限、批次被预留或会话已关闭。", "warning");
     }
+  }
+
+  importPaths(paths: readonly string[]): boolean {
+    if (this.disposed || paths.length === 0) return false;
+    const added: string[] = [];
+    try {
+      const sources = paths.map(path => path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(this.ctx.cwd, path));
+      if (!sources.every(path => statSync(path).isFile())) return false;
+      for (const path of sources) added.push(this.store.add(path));
+    } catch {
+      for (const id of added) this.store.remove(id);
+      this.notify("媒体未导入：数量超限或当前批次正在等待确认；已保留原输入。", "warning");
+      return false;
+    }
+    this.notify(`${added.length} 个媒体已加入附件准备队列；尚未发送。`);
+    return true;
   }
 
   clear(): void { if (!this.disposed) this.store.reset(); }

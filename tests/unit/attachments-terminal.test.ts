@@ -6,12 +6,20 @@ const env: NodeJS.ProcessEnv = { TMUX: "/tmp/tmux-501/default,812,0", TMUX_PANE:
 const pane = ["%4", "$0", "@2", "1", "0", "1", "1", "0", "/tmp/tmux-501/default", "812", "1000"];
 const client = ["/dev/ttys007", "813", "1200", "$0", "@2", "xterm-ghostty", "0", "9", "18"];
 
-type Fixture = { pane?: string[]; clients?: string[][]; passthrough?: string; inherited?: boolean; outer?: string; failure?: string };
+const ghosttyProcesses: Record<string, string> = {
+  "813": "813 814 ttys007 tmux /opt/homebrew/bin/tmux",
+  "814": "814 815 ttys007 sesh sesh",
+  "815": "815 816 ttys007 zsh -/bin/zsh",
+  "816": "816 817 ttys007 login /usr/bin/login",
+  "817": "817 1 ?? ghostty /Applications/Ghostty.app/Contents/MacOS/ghostty",
+};
+type Fixture = { pane?: string[]; clients?: string[][]; passthrough?: string; inherited?: boolean; outer?: string; failure?: string; processes?: Record<string, string> };
 function fixture(options: Fixture = {}) {
   const calls: Array<{ file: string; args: readonly string[]; timeout: number; env: NodeJS.ProcessEnv }> = [];
   const exec: NonNullable<AttachmentTerminalProbeDeps["exec"]> = async (file, args, query) => {
     calls.push({ file, args, ...query });
-    if (args[0] === options.failure) throw new Error("诊断不可泄露");
+    if (args[0] === options.failure || file === options.failure) throw new Error("诊断不可泄露");
+    if (file === "/bin/ps") return options.processes?.[args[args.indexOf("-p") + 1]!] ?? "";
     switch (args[0]) {
       case "show-options": return options.inherited && !args.includes("-A") ? "" : options.passthrough ?? "on";
       case "show-environment": return options.outer ?? "TERM_PROGRAM=ghostty";
@@ -20,7 +28,7 @@ function fixture(options: Fixture = {}) {
       default: throw new Error("未知查询");
     }
   };
-  return { deps: { env, exec }, calls };
+  return { deps: { env, exec, platform: "darwin" as NodeJS.Platform }, calls };
 }
 function changed(fields: string[], index: number, value: string): string[] {
   return fields.map((field, position) => position === index ? value : field);
@@ -106,6 +114,112 @@ describe("附件图形终端探测", () => {
 
   test.each(["xterm-256color", "xterm-kitty", "", "unknown"])("未知或未经签收的outer终端%s降级", async term => {
     await disabled({ clients: [changed(client, 5, term)] }, "unknown-outer");
+  });
+
+  test("真实xterm-256color客户端经同tty祖先链确认Ghostty后启用，不伪造TERM", async () => {
+    const input = { ...env, TERM: "tmux-256color" };
+    const { deps, calls } = fixture({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses });
+    const result = await probeAttachmentTerminal(settings, { ...deps, env: input });
+    expect(result).toMatchObject({ enabled: true, reason: "enabled", cellSize: { widthPx: 9, heightPx: 18 } });
+    expect(result.attachment).toContain("813");
+    expect(calls.every(call => call.env === input && call.env.TERM === "tmux-256color")).toBe(true);
+  });
+
+  test.each([
+    ["非Ghostty进程", "817 1 ?? Terminal /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"],
+    ["仅伪装参数", "817 1 ?? zsh /Applications/Ghostty.app/Contents/MacOS/ghostty"],
+    ["仅伪装进程名", "817 1 ?? ghostty /tmp/ghostty"],
+    ["非可执行文件路径", "817 1 ?? ghostty /tmp/Ghostty.app/Contents/MacOS/ghostty --argument"],
+  ])("%s不能证明Ghostty来源", async (_name, process) => {
+    await disabled({ clients: [changed(client, 5, "xterm-256color")], processes: { ...ghosttyProcesses, "817": process } }, "unknown-outer");
+  });
+
+  test.each([
+    ["tty切换", "814 815 ttys008 sesh sesh"],
+    ["嵌套tmux祖先", "814 815 ttys007 tmux /opt/homebrew/bin/tmux"],
+    ["嵌套screen祖先", "814 815 ttys007 screen /usr/bin/screen"],
+    ["父进程缺失", "814 999 ttys007 sesh sesh"],
+    ["父进程循环", "814 813 ttys007 sesh sesh"],
+    ["查询PID不符", "999 815 ttys007 sesh sesh"],
+    ["多条进程结果", "814 815 ttys007 sesh sesh\n817 1 ?? ghostty /Applications/Ghostty.app/Contents/MacOS/ghostty"],
+  ])("%s时即便上层有Ghostty也拒绝", async (_name, process) => {
+    await disabled({ clients: [changed(client, 5, "xterm-256color")], processes: { ...ghosttyProcesses, "814": process } }, "unknown-outer");
+  });
+
+  test("client PID必须是拥有该tty的tmux进程", async () => {
+    await disabled({ clients: [changed(client, 5, "xterm-256color")], processes: { ...ghosttyProcesses, "813": "813 814 ttys007 zsh /bin/zsh" } }, "unknown-outer");
+  });
+
+  test("未知平台不使用未经验证的ps契约", async () => {
+    const { deps, calls } = fixture({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses });
+    expect((await probeAttachmentTerminal(settings, { ...deps, platform: "linux" })).reason).toBe("unknown-outer");
+    expect(calls.some(call => call.file === "/bin/ps")).toBe(false);
+  });
+
+  test("祖先链深度有界，不能无限沿父进程查询", async () => {
+    const processes: Record<string, string> = {};
+    for (let pid = 813; pid < 845; pid++) processes[String(pid)] = `${pid} ${pid + 1} ttys007 ${pid === 813 ? "tmux" : "zsh"} /bin/zsh`;
+    processes["845"] = ghosttyProcesses["817"]!.replace("817", "845");
+    const { deps, calls } = fixture({ clients: [changed(client, 5, "xterm-256color")], processes });
+    expect((await probeAttachmentTerminal(settings, deps)).reason).toBe("unknown-outer");
+    expect(calls.filter(call => call.file === "/bin/ps")).toHaveLength(16);
+  });
+
+  test("祖先查询遵守调用方限时，且不探测其他未知term", async () => {
+    const state = fixture({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses });
+    expect((await probeAttachmentTerminal(settings, { ...state.deps, timeoutMs: 100 })).enabled).toBe(true);
+    expect(state.calls.filter(call => call.file === "/bin/ps").every(call => call.timeout > 0 && call.timeout <= 100 && call.env === env)).toBe(true);
+    const unknown = fixture({ clients: [changed(client, 5, "unknown")], processes: ghosttyProcesses });
+    expect((await probeAttachmentTerminal(settings, unknown.deps)).reason).toBe("unknown-outer");
+    expect(unknown.calls.some(call => call.file === "/bin/ps")).toBe(false);
+  });
+
+  test("进程查询失败仅安全降级", async () => {
+    await disabled({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses, failure: "/bin/ps" }, "probe-failed");
+  });
+
+  test.each([
+    { passthrough: "off" },
+    { clients: [changed(client, 5, "xterm-256color"), changed(client, 0, "/dev/ttys008")] },
+    { pane: changed(pane, 3, "0") },
+    { clients: [changed(client, 5, "tmux-256color")] },
+  ])("不安全状态不因Ghostty进程链而放行：%j", async unsafe => {
+    const { deps, calls } = fixture({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses, ...unsafe });
+    expect((await probeAttachmentTerminal(settings, deps)).enabled).toBe(false);
+    expect(calls.some(call => call.file === "/bin/ps")).toBe(false);
+  });
+
+  test("祖先探测期间client切换或新增客户端不能启用", async () => {
+    const state = fixture({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses });
+    let checked = false;
+    const exec: NonNullable<AttachmentTerminalProbeDeps["exec"]> = async (file, args, options) => {
+      if (file === "/bin/ps") checked = true;
+      if (checked && args[0] === "list-clients") return [client, changed(client, 0, "/dev/ttys008")].map(fields => fields.join("\t")).join("\n");
+      return state.deps.exec(file, args, options);
+    };
+    expect((await probeAttachmentTerminal(settings, { ...state.deps, exec })).enabled).toBe(false);
+  });
+
+  test("祖先探测期间passthrough关闭不能启用", async () => {
+    const state = fixture({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses });
+    let checked = false;
+    const exec: NonNullable<AttachmentTerminalProbeDeps["exec"]> = async (file, args, options) => {
+      if (file === "/bin/ps") checked = true;
+      if (checked && args[0] === "show-options") return "off";
+      return state.deps.exec(file, args, options);
+    };
+    expect((await probeAttachmentTerminal(settings, { ...state.deps, exec })).enabled).toBe(false);
+  });
+
+  test("祖先探测期间pane隐藏不能启用", async () => {
+    const state = fixture({ clients: [changed(client, 5, "xterm-256color")], processes: ghosttyProcesses });
+    let checked = false;
+    const exec: NonNullable<AttachmentTerminalProbeDeps["exec"]> = async (file, args, options) => {
+      if (file === "/bin/ps") checked = true;
+      if (checked && args[0] === "display-message") return changed(pane, 3, "0").join("\t");
+      return state.deps.exec(file, args, options);
+    };
+    expect((await probeAttachmentTerminal(settings, { ...state.deps, exec })).enabled).toBe(false);
   });
 
   test.each(["TERM_PROGRAM=wezterm", "TERM_PROGRAM=unknown", "-TERM_PROGRAM", "TERM_PROGRAM=ghostty\nTERM_PROGRAM=ghostty"])("outer环境不可信：%j", async outer => {

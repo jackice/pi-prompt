@@ -365,6 +365,7 @@ export class PromptExtension {
     const runtime = this.runtime;
     if (!runtime) return;
     this.runtime = undefined;
+    runtime.editor?.cancelMediaInput();
     runtime.attachmentSubmission?.dispose();
     const attachmentsClosed = runtime.attachments?.dispose(quit);
     this.prediction?.dispose();
@@ -409,6 +410,14 @@ export class PromptExtension {
           ? (runtime.config.icons === "ascii" ? "> " : "❯ ")
           : runtime.config.prefix,
         ascii: () => runtime.config.icons === "ascii",
+        ...(runtime.config.attachments.enabled ? { importMedia: (paths: readonly string[]) => {
+          if (this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return false;
+          if (!runtime.config.attachments.video.enabled && paths.some(isVideoPath)) {
+            ctx.ui.notify("视频附件尚未启用；已保留原输入。请先开启 attachments.video.enabled。", "warning");
+            return false;
+          }
+          return runtime.attachments?.importPaths(paths) ?? false;
+        } } : {}),
         ...(runtime.config.composerPredictions.enabled ? { prediction: {
           // getCandidate 对非空候选即时复核来源；running 无候选时不必重复读取会话树。
           candidate: () => this.isPredictionOwner(runtime) ? this.prediction?.getCandidate() ?? null : null,

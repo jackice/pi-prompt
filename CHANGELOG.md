@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 — 2026-12-16
+
+- Import media from explicit terminal paste boundaries and native clipboard insertion into the pending attachment list without replacing the existing draft. Preserve ordinary text, mixed input, Bash input, and rejected imports.
+- Recognize genuine Ghostty clients reporting xterm-256color by checking their same-TTY process ancestry, without trusting inherited TERM_PROGRAM alone or changing terminal settings.
+- Send owned-image deletion before the old widget is removed during reload, and preserve immediate native Escape handling.
+- Keep video opt-in and retain the existing image submission, resource limits, and conservative terminal fallback rules.
+
 ## 0.6.0 — 2026-12-16
 
 - Add session-local image attachments with stable labels, bounded preparation, and `add/list/remove/clear/retry/status` commands.

@@ -1,8 +1,10 @@
+import { isAbsolute } from "node:path";
 import { CustomEditor, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, isKeyRelease, isKeyRepeat, matchesKey, renderFakeCursor, type EditorTheme, type TuiMouseEvent, type TuiMouseEventResult, type TUI } from "@earendil-works/pi-tui";
 import { displayWidth } from "@jackice/pi-ui";
 
 import { matchPredictionDraft } from "../prediction/draft.ts";
+import { MediaPasteParser, parseMediaPaths } from "../attachments/paste.ts";
 
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 
@@ -12,6 +14,7 @@ export interface BandEditorSource {
   prefix(): string;
   ascii(): boolean;
   prediction?: { candidate(): string | null; isCurrent(): boolean };
+  importMedia?: (paths: readonly string[]) => boolean;
 }
 
 interface CaptureState {
@@ -42,6 +45,9 @@ export class BandEditor extends CustomEditor {
   private predictionPaste = false;
   private predictionPasteTail = "";
   private insertingPrediction = false;
+  private readonly mediaPaste = new MediaPasteParser();
+  private mediaPasteTimer: NodeJS.Timeout | undefined;
+  private clipboardImportUntil = 0;
 
   constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, source: BandEditorSource) {
     super(tui, theme, keybindings, { embedWorkingStatus: true });
@@ -75,6 +81,63 @@ export class BandEditor extends CustomEditor {
   }
 
   override handleInput(data: string): void {
+    this.clipboardImportUntil = 0;
+    if (!this.source.importMedia || this.getText().trimStart().startsWith("!")) {
+      this.handleNativeInput(data);
+      return;
+    }
+    if (!this.mediaPaste.pending && !data.includes("\x1b[200~")) {
+      this.handleObservedInput(data);
+      return;
+    }
+    clearTimeout(this.mediaPasteTimer);
+    for (const event of this.mediaPaste.feed(data)) {
+      if (event.type === "media" && this.source.importMedia(event.paths)) continue;
+      this.handleObservedInput(event.type === "input" ? event.data : event.raw);
+    }
+    if (this.mediaPaste.pending) {
+      this.mediaPasteTimer = setTimeout(() => {
+        for (const event of this.mediaPaste.flush()) {
+          this.handleNativeInput(event.type === "input" ? event.data : event.raw);
+        }
+        this.tui.requestRender();
+      }, 1500);
+      this.mediaPasteTimer.unref();
+    }
+  }
+
+  cancelMediaInput(): void {
+    clearTimeout(this.mediaPasteTimer);
+    this.mediaPaste.flush();
+    this.clipboardImportUntil = 0;
+  }
+
+  override insertTextAtCursor(text: string): void {
+    const clipboard = this.clipboardImportUntil > Date.now();
+    this.clipboardImportUntil = 0;
+    if (clipboard && !this.insertingPrediction && this.source.importMedia && !this.getText().trimStart().startsWith("!")) {
+      const rawPaths = text.trim().split(/\r?\n/);
+      const paths = parseMediaPaths(text.trim()) ?? (
+        rawPaths.length <= 8 && text.length <= 65536 && rawPaths.every(path =>
+          isAbsolute(path) && !/[\x00-\x1f\x7f]/.test(path) && /\.(?:png|jpe?g|webp|mp4|mov|m4v|webm|mkv|avi|mpeg|mpg|wmv)$/i.test(path))
+          ? rawPaths : undefined);
+      if (paths && this.source.importMedia(paths)) return;
+    }
+    super.insertTextAtCursor(text);
+  }
+
+  private handleObservedInput(data: string): void {
+    const pasteImage = this.onPasteImage;
+    if (!pasteImage) { this.handleNativeInput(data); return; }
+    this.onPasteImage = () => {
+      this.clipboardImportUntil = Date.now() + 5000;
+      pasteImage();
+    };
+    try { this.handleNativeInput(data); }
+    finally { this.onPasteImage = pasteImage; }
+  }
+
+  private handleNativeInput(data: string): void {
     if (!this.source.prediction || this.insertingPrediction) {
       super.handleInput(data);
       return;

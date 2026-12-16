@@ -1,4 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AttachmentCommands } from "../../src/attachments/commands.ts";
 import { AttachmentStore } from "../../src/attachments/store.ts";
@@ -23,6 +26,23 @@ function harness(submission?: { send: (ctx: ExtensionContext) => void; discard: 
   return { store, paths, notify, runtime, request, widget: () => widget };
 }
 const settled = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+test("自然媒体批次接纳后准备，超出容量完整拒绝而不残留部分附件", async () => {
+  const h = harness();
+  const dir = mkdtempSync(join(tmpdir(), "media-paste-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const sources = [join(dir, "图片 一.png"), join(dir, "图片 二.png")];
+  for (const path of sources) writeFileSync(path, "fixture");
+  expect(h.runtime.importPaths(sources)).toBe(true);
+  await settled();
+  expect(h.paths).toEqual(sources);
+  const overflow = Array.from({ length: 7 }, (_, i) => join(dir, `${i}.png`));
+  for (const path of overflow) writeFileSync(path, "fixture");
+  expect(h.runtime.importPaths(overflow)).toBe(false);
+  expect(h.store.list().map(item => item.name)).toEqual(["图片 一.png", "图片 二.png"]);
+  await h.runtime.dispose();
+  expect(h.runtime.importPaths(["/tmp/later.png"])).toBe(false);
+});
 
 test("关闭附件界面时将quit语义交给图形清理且只关闭一次", async () => {
   const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "", width: 1, height: 1 }) });
