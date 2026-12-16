@@ -1,0 +1,301 @@
+import { createHash } from "node:crypto";
+import { open } from "node:fs/promises";
+import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
+import { AttachmentStore, type AttachmentSnapshot } from "./store.ts";
+
+type Image = InputEvent["images"] extends (infer T)[] | undefined ? T : never;
+interface Attempt {
+  readonly epoch: number;
+  readonly session: string;
+  readonly leaf: string | null;
+  readonly cursor: Set<string>;
+  readonly snapshot: AttachmentSnapshot;
+  readonly digest: string;
+  readonly dispatch: Image[] | undefined;
+  ownObserved: boolean;
+  observed: object | undefined;
+  observationCount: number;
+  ambiguous: boolean;
+  state: "reserved" | "unconfirmed";
+}
+
+// 为八个已准备附件及原生图片设置读取上限；超限保持未确认，不无界读取历史。
+const MAX_SESSION_BYTES = 64 * 1024 * 1024;
+const MAX_LINE_BYTES = 48 * 1024 * 1024;
+const MAX_FOREIGN_DIGESTS = 1024;
+const READ_BYTES = 64 * 1024;
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
+// 仅保留固定大小摘要，不保存会话文本、路径或编码图片。
+function digest(content: unknown): string | undefined {
+  const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+  if (!Array.isArray(blocks)) return undefined;
+  let text = "";
+  const images: [string, string][] = [];
+  for (const block of blocks) {
+    if (!record(block)) return undefined;
+    if (block.type === "text" && typeof block.text === "string") text += block.text;
+    else if (block.type === "image" && typeof block.mimeType === "string" && typeof block.data === "string") {
+      images.push([block.mimeType, createHash("sha256").update(Buffer.from(block.data, "base64")).digest("hex")]);
+    } else return undefined;
+  }
+  return createHash("sha256").update(JSON.stringify([text, images])).digest("hex");
+}
+
+function inputDigest(text: string, images: readonly Image[]): string {
+  return digest([{ type: "text", text }, ...images])!;
+}
+
+// 按有界块和行读取，不将整份会话历史加载到内存。
+async function persisted(file: string, id: string, expected: string): Promise<"yes" | "missing" | "size" | "unavailable"> {
+  try {
+    const handle = await open(file, "r");
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) return "unavailable";
+      if (stat.size > MAX_SESSION_BYTES) return "size";
+      const buffer = Buffer.allocUnsafe(READ_BYTES);
+      let position = 0;
+      let parts: Buffer[] = [];
+      let lineBytes = 0;
+      let matches = 0;
+      while (position < stat.size) {
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, stat.size - position), position);
+        if (bytesRead === 0) return "unavailable";
+        position += bytesRead;
+        let start = 0;
+        for (let end = 0; end < bytesRead; end++) {
+          if (buffer[end] !== 10) continue;
+          lineBytes += end - start;
+          if (lineBytes > MAX_LINE_BYTES) return "size";
+          const tail = buffer.subarray(start, end);
+          const line = parts.length === 0 ? tail.toString("utf8") : Buffer.concat([...parts, tail], lineBytes).toString("utf8");
+          if (line.trim()) {
+            const row: unknown = JSON.parse(line);
+            if (record(row) && row.id === id && row.type === "message") {
+              if (!record(row.message) || row.message.role !== "user" || digest(row.message.content) !== expected) return "missing";
+              matches++;
+            }
+          }
+          parts = [];
+          lineBytes = 0;
+          start = end + 1;
+        }
+        if (start < bytesRead) {
+          lineBytes += bytesRead - start;
+          if (lineBytes > MAX_LINE_BYTES) return "size";
+          // 读取缓冲区会复用，仅复制尚未完成的行片段。
+          parts.push(Buffer.from(buffer.subarray(start, bytesRead)));
+        }
+      }
+      // 未完成的末行不能作为已持久化的 JSONL 条目。
+      return matches === 1 ? "yes" : "missing";
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return "unavailable";
+  }
+}
+
+export class AttachmentSubmission {
+  #attempt: Attempt | undefined;
+  #epoch = 0;
+  #disposed = false;
+  #foreign = new Set<string>();
+  #foreignOverflow = false;
+  #foreignSession: string | undefined;
+
+  constructor(
+    private readonly store: AttachmentStore,
+    private readonly pi: ExtensionAPI,
+    private readonly onChange: () => void,
+  ) {}
+
+  input(event: InputEvent, ctx: ExtensionContext): InputEventResult | void {
+    if (this.#disposed) return;
+    if (event.source !== "interactive") {
+      this.#observeInput(event, ctx);
+      return;
+    }
+    if (!event.text.trim() || event.text.trimStart().startsWith("/")) return;
+    if (this.#attempt) {
+      this.#observeInput(event, ctx);
+      this.#notify(ctx, "不支持待确认期间再次附加附件：本次文字及已有原生图片继续原生提交，不追加附件，也不覆盖编辑器；上一批仍保留。 ");
+      return { action: "continue" };
+    }
+    if (!this.store.list().some(item => item.status === "ready")) return;
+    if (!ctx.model?.input.includes("image")) {
+      this.#notify(ctx, "当前模型不支持图片输入：不追加扩展图片，文字继续原生提交；扩展附件仍保留。 ");
+      return { action: "continue" };
+    }
+    const snapshot = this.store.snapshotReady();
+    if (!snapshot) return;
+    const images = [...(event.images ?? []), ...snapshot.images];
+    this.#reserve(snapshot, event.text, images, ctx);
+    return { action: "transform", text: event.text, images };
+  }
+
+  observeMessage(message: unknown, ctx: ExtensionContext): void {
+    const attempt = this.#attempt;
+    if (!attempt || !this.#current(attempt, ctx) || !record(message) || message.role !== "user") return;
+    if (digest(message.content) !== attempt.digest) return;
+    attempt.observationCount++;
+    if (attempt.observationCount === 1) attempt.observed = message;
+  }
+
+  async reconcile(ctx: ExtensionContext): Promise<void> {
+    const attempt = this.#attempt;
+    if (!attempt || this.#disposed) return;
+    const candidate = this.#candidate(attempt, ctx);
+    const file = ctx.sessionManager.getSessionFile();
+    if (!candidate || !file) {
+      this.#unconfirmed(attempt);
+      return;
+    }
+    const result = await persisted(file, candidate.id, attempt.digest);
+    // 每次异步返回都可能已发生重置、丢弃或会话与分支切换。
+    if (!this.#current(attempt, ctx)) return;
+    const current = this.#candidate(attempt, ctx);
+    if (result === "yes" && current?.id === candidate.id && current.message === candidate.message && ctx.sessionManager.getSessionFile() === file) {
+      this.#attempt = undefined;
+      this.store.settle(attempt.snapshot, "confirmed");
+      this.onChange();
+    } else {
+      const changed = attempt.state !== "unconfirmed";
+      this.#unconfirmed(attempt);
+      if (result === "size" && changed) this.#notify(ctx, "提交状态未确认：会话记录大小超过安全读取限制，附件仍保留，不会自动重发。 ");
+    }
+  }
+
+  send(ctx: ExtensionContext): void {
+    if (this.#disposed) return;
+    if (this.#attempt) {
+      this.#notify(ctx, "该批附件仍待确认，禁止再次发送；请核对历史或人工 discard。 ");
+      return;
+    }
+    if (!ctx.hasUI || !ctx.isIdle() || ctx.ui.getEditorText() !== "") {
+      this.#notify(ctx, "纯图发送需要空编辑器和空闲互动会话；原文字与附件草稿已保留。 ");
+      return;
+    }
+    if (!this.#visual(ctx)) return;
+    const snapshot = this.store.snapshotReady();
+    if (!snapshot) {
+      this.#notify(ctx, "没有准备完成的图片附件。 ");
+      return;
+    }
+    // 独立图片对象用于跨异步处理器一次性关联自身的 extension 输入。
+    const images = snapshot.images.map(image => ({ ...image }));
+    const attempt = this.#reserve(snapshot, "", images, ctx, images);
+    try {
+      this.pi.sendUserMessage(images);
+    } catch {
+      // 发送接口一经调用，即使抛错也不能证明未送达。
+      this.#unconfirmed(attempt);
+      this.#notify(ctx, "提交状态未确认，附件仍保留；不会自动重发。 ");
+    }
+  }
+
+  async discard(ctx: ExtensionContext): Promise<void> {
+    const attempt = this.#attempt;
+    if (!attempt || !this.#current(attempt, ctx) || !ctx.hasUI) return;
+    const confirmed = await ctx.ui.confirm("丢弃待确认附件？", "该批可能已送达；人工放弃跟踪并丢弃本地副本，不会重发。是否继续？");
+    if (!confirmed || !this.#current(attempt, ctx)) return;
+    this.#attempt = undefined;
+    this.store.settle(attempt.snapshot, "discarded");
+    this.onChange();
+  }
+
+  status(): string {
+    if (!this.#attempt) return "附件提交空闲";
+    return this.#attempt.state === "reserved" ? "附件提交已预留，等待历史确认" : "附件提交状态未确认；保留本地副本，禁止重发";
+  }
+
+  reset(): void {
+    this.#epoch++;
+    this.#attempt = undefined;
+    // 释放、丢弃或树变化不清除外来源摘要，因为其排队中的输入可能仍存在。
+    this.store.reset();
+    if (!this.#disposed) this.onChange();
+  }
+
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.reset();
+    this.#foreign.clear();
+  }
+
+  #visual(ctx: ExtensionContext): boolean {
+    if (ctx.model?.input.includes("image")) return true;
+    this.#notify(ctx, "当前模型不支持图片输入；已拒绝提交，图片附件仍保留。 ");
+    return false;
+  }
+
+  #reserve(snapshot: AttachmentSnapshot, text: string, images: Image[], ctx: ExtensionContext, dispatch?: Image[]): Attempt {
+    this.#scopeForeign(ctx);
+    const expected = inputDigest(text, images);
+    const attempt: Attempt = {
+      epoch: this.#epoch, session: ctx.sessionManager.getSessionId(), leaf: ctx.sessionManager.getLeafId(),
+      cursor: new Set(ctx.sessionManager.getEntries().map(entry => entry.id)), snapshot, digest: expected,
+      dispatch, ownObserved: false, observed: undefined, observationCount: 0,
+      ambiguous: this.#foreignOverflow || this.#foreign.has(expected), state: "reserved",
+    };
+    this.#attempt = attempt;
+    this.onChange();
+    return attempt;
+  }
+
+  #observeInput(event: InputEvent, ctx: ExtensionContext): void {
+    this.#scopeForeign(ctx);
+    const value = inputDigest(event.text, event.images ?? []);
+    const attempt = this.#attempt;
+    const own = event.source === "extension" && attempt && this.#current(attempt, ctx) && !attempt.ownObserved
+      && attempt.dispatch && value === attempt.digest && event.images?.length === attempt.dispatch.length
+      && event.images.every((image, index) => image === attempt.dispatch![index]);
+    if (own) {
+      attempt.ownObserved = true;
+      return;
+    }
+    if (this.#foreign.size < MAX_FOREIGN_DIGESTS) this.#foreign.add(value);
+    else this.#foreignOverflow = true;
+    if (attempt && (value === attempt.digest || this.#foreignOverflow)) attempt.ambiguous = true;
+  }
+
+  #scopeForeign(ctx: ExtensionContext): void {
+    const session = ctx.sessionManager.getSessionId();
+    if (session === this.#foreignSession) return;
+    this.#foreignSession = session;
+    this.#foreign.clear();
+    this.#foreignOverflow = false;
+  }
+
+  #current(attempt: Attempt, ctx: ExtensionContext): boolean {
+    return !this.#disposed && this.#attempt === attempt && attempt.epoch === this.#epoch
+      && attempt.session === ctx.sessionManager.getSessionId();
+  }
+
+  #candidate(attempt: Attempt, ctx: ExtensionContext) {
+    if (!this.#current(attempt, ctx) || attempt.ambiguous || attempt.observationCount !== 1 || (attempt.dispatch && !attempt.ownObserved)) return;
+    const branch = ctx.sessionManager.getBranch();
+    if (attempt.leaf !== null && !branch.some(entry => entry.id === attempt.leaf)) return;
+    const candidates = branch.filter(entry => !attempt.cursor.has(entry.id) && entry.type === "message"
+      && entry.message.role === "user" && digest(entry.message.content) === attempt.digest);
+    if (candidates.length !== 1) return;
+    const candidate = candidates[0]!;
+    if (candidate.type === "message" && candidate.message === attempt.observed) return candidate;
+  }
+
+  #unconfirmed(attempt: Attempt): void {
+    if (this.#attempt !== attempt || attempt.state === "unconfirmed") return;
+    attempt.state = "unconfirmed";
+    this.onChange();
+  }
+
+  #notify(ctx: ExtensionContext, message: string): void {
+    ctx.ui.notify(message.trim(), "warning");
+  }
+}

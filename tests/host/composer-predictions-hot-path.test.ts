@@ -81,7 +81,7 @@ it.skipIf(process.env.COMPOSER_HOT_PATH !== "1")("离线 running/offered handler
         sessionManager: { getSessionId: () => agentDir, getSessionFile: () => join(agentDir, "session.jsonl"), getSessionName: () => undefined,
           getLeafId: () => "a", getEntry: (id: string) => entries[id], getEntries: () => [] },
         getContextUsage: () => undefined,
-        ui: { theme: { fg: (_token: string, text: string) => text, bold: (text: string) => text }, notify() {}, setFooter() {},
+        ui: { theme: { fg: (_token: string, text: string) => text, bold: (text: string) => text }, notify() {}, setFooter() {}, setWidget() {},
           getEditorComponent: () => factory, setEditorComponent: (next: typeof factory) => { factory = next; } },
       } as unknown as ExtensionContext;
       const pi = { on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => handlers.set(event, handler), registerCommand() {},

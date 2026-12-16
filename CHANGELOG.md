@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 — 2026-12-16
+
+- Add session-local image attachments with stable labels, bounded preparation, and `add/list/remove/clear/retry/status` commands.
+- Append ready attachments to native text submissions without duplicating messages. Support explicit image-only `send`; retain unconfirmed batches without automatic retries and require confirmation before discarding them.
+- Show budgeted thumbnails above the editor in verified Ghostty/tmux environments, with responsive layout, text fallback, and owned-image cleanup on removal, reload, session changes, and normal exit.
+- Add default-off video Contact Sheets: FFmpeg generates one 960×360 PNG from six uniformly sampled frames, with cancellation, timeouts, and temporary-resource cleanup. Audio and unsampled moments are not included.
+- Validate the release on official Pi 1.9.1. Native clipboard auto-preview, empty-Enter image submission, and native historical image cards are not supported. External terminal-state changes have a detection window; abrupt termination and unobserved shutdown paths remain best-effort.
+
 ## 0.5.3
 
 - Pin each prediction ledger file's device and inode after its first durable write. Reject later appends if the file was rotated or replaced, preventing terminal events from being written without their original request start.

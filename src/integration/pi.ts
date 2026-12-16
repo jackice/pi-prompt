@@ -38,6 +38,12 @@ import { parsePrediction } from "../prediction/parser.ts";
 import { createRegistryPredictionProvider, type PredictionProvider, type PredictionSource } from "../prediction/provider.ts";
 import { createPredictionLedger } from "../prediction/usage.ts";
 import { resolvePredictionAnchor } from "../prediction/anchor.ts";
+import { AttachmentStore } from "../attachments/store.ts";
+import { prepareLocalAttachment } from "../attachments/input.ts";
+import { isVideoPath, prepareVideoContactSheet } from "../attachments/video.ts";
+import { AttachmentCommands, describeAttachment } from "../attachments/commands.ts";
+import { AttachmentGraphics } from "../attachments/widget.ts";
+import { AttachmentSubmission } from "../attachments/submission.ts";
 
 export interface PredictionIntegrationDependencies {
   provider: PredictionProvider;
@@ -75,6 +81,8 @@ interface Runtime {
   conversation?: { startMono: number; frozenMs?: number } | undefined;
   conversationInterval?: NodeJS.Timeout | undefined;
   lastRateAt: number;
+  attachments?: AttachmentCommands;
+  attachmentSubmission?: AttachmentSubmission;
   editor?: BandEditor | undefined;
   predictionMessages?: WeakMap<object, PredictionOrigin>;
   predictionInput?: { text: string; origin: PredictionOrigin; approved: boolean } | undefined;
@@ -118,10 +126,12 @@ export class PromptExtension {
 
   register(): void {
     this.pi.on("session_start", (_event, ctx) => this.start(ctx));
-    this.pi.on("session_shutdown", () => this.stop());
+    this.pi.on("session_shutdown", event => this.stop(event.reason === "quit"));
     this.pi.on("input", (event, ctx) => {
       this.observePredictionInput(event, ctx);
       this.maybeNameSession(event, ctx);
+      const runtime = this.runtime;
+      if (runtime && sameSession(ctx, runtime.ctx)) return runtime.attachmentSubmission?.input(event, ctx);
     });
     this.pi.on("before_agent_start", (event, ctx) => this.preparePredictionInput(event, ctx));
     this.pi.on("message_start", (event, ctx) => this.observePredictionMessage(event.message, ctx));
@@ -131,7 +141,10 @@ export class PromptExtension {
       runtime.predictionAnchor = "messageEntryId" in event && typeof event.messageEntryId === "string" &&
         "outcome" in event && event.outcome === "completed" ? event.messageEntryId : undefined;
     });
-    const retire = (_event: unknown, ctx: ExtensionContext) => this.retirePrediction(ctx);
+    const retire = (_event: unknown, ctx: ExtensionContext) => {
+      this.retirePrediction(ctx);
+      if (this.runtime && sameSession(ctx, this.runtime.ctx)) this.runtime.attachments?.retire();
+    };
     this.pi.on("session_before_tree", retire);
     this.pi.on("session_before_switch", retire);
     this.pi.on("session_before_fork", retire);
@@ -184,13 +197,14 @@ export class PromptExtension {
     this.pi.on("message_end", (event, ctx) => {
       const runtime = this.runtime;
       if (!runtime) return;
+      if (sameSession(ctx, runtime.ctx)) runtime.attachmentSubmission?.observeMessage(event.message, ctx);
       this.refreshData(ctx, runtime);
       if (runtime.predictionMessages && sameSession(ctx, runtime.ctx) && event.message.role === "assistant") {
         runtime.predictionMessages.set(event.message, "direct");
       }
       runtime.scheduler.requestThrottled();
     });
-    this.pi.on("agent_settled", (event, ctx) => {
+    this.pi.on("agent_settled", async (event, ctx) => {
       const runtime = this.runtime;
       if (!runtime || !sameSession(ctx, runtime.ctx)) return;
       if (runtime.conversation && runtime.conversation.frozenMs === undefined) {
@@ -203,6 +217,7 @@ export class PromptExtension {
       this.refreshData(ctx, runtime);
       runtime.scheduler.requestNow();
       this.schedulePrediction(event.aborted, ctx);
+      await runtime.attachmentSubmission?.reconcile(ctx);
     });
     this.pi.on("tool_execution_end", (_event, ctx) => {
       const runtime = this.runtime;
@@ -235,11 +250,28 @@ export class PromptExtension {
     this.pi.on("session_tree", (_event, ctx) => {
       const runtime = this.runtime;
       if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      runtime.attachmentSubmission?.reset();
+      runtime.attachments?.clear();
       runtime.conversation = undefined;
       this.stopConversationWatch(runtime);
       this.refreshData(ctx, runtime);
       runtime.git?.refresh(true);
       runtime.scheduler.requestNow();
+    });
+    this.pi.registerCommand("prompt-attach", {
+      description: "管理与发送图片附件（add / list / remove / clear / retry / status / send / discard-unconfirmed）",
+      handler: async (args, ctx) => {
+        const runtime = this.runtime;
+        if (!runtime || !sameSession(ctx, runtime.ctx) || ctx.sessionManager.getSessionId() !== runtime.sessionId) {
+          ctx.ui.notify("pi-prompt: 当前没有对应的活动会话。", "warning");
+          return;
+        }
+        if (!runtime.attachments) {
+          ctx.ui.notify("pi-prompt: 附件管理未启用。", "warning");
+          return;
+        }
+        await runtime.attachments.command(args);
+      },
     });
     this.pi.registerCommand("prompt-ui", {
       description: "查看或切换 pi-prompt 状态带（status / refresh / preset band|native|borderless）",
@@ -285,7 +317,10 @@ export class PromptExtension {
       sessionId: ctx.sessionManager.getSessionId(),
       autoTitleSuppressed: false,
       store: new PromptStore(ctx.cwd, 1),
-      scheduler: new RenderScheduler(() => this.runtime?.tui?.requestRender()),
+      scheduler: new RenderScheduler(() => {
+        this.runtime?.attachments?.flush();
+        this.runtime?.tui?.requestRender();
+      }),
       config: this.config,
       configRevision: 1,
       uiTheme: fromPiTheme(ctx.ui.theme),
@@ -305,6 +340,20 @@ export class PromptExtension {
       if (editorAvailable) this.installEmptyFooter(runtime);
       else if (this.config.shape === "native") this.warnEditorConflict(ctx);
     }
+    if (runtime.config.attachments.enabled) {
+      const store = new AttachmentStore({
+        maxCount: runtime.config.attachments.maxCount,
+        prepare: (path, signal) => isVideoPath(path)
+          ? prepareVideoContactSheet(path, signal, runtime.config.attachments.video)
+          : prepareLocalAttachment(path, signal, runtime.config.attachments.maxImageBytes),
+      });
+      runtime.attachmentSubmission = new AttachmentSubmission(store, this.pi, () => runtime.scheduler.requestThrottled());
+      const graphics = new AttachmentGraphics(store, ctx, () => this.pi.getSettings?.().terminal ?? {},
+        runtime.config.attachments.preview, () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; },
+        { status: () => runtime.attachmentSubmission?.status() ?? "无待确认提交", describe: describeAttachment });
+      runtime.attachments = new AttachmentCommands(store, ctx,
+        () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
+    }
     this.startPrediction(runtime);
     if (usesGit(this.config)) this.startGit(runtime);
     if (usesClockSegment(this.config)) {
@@ -312,10 +361,12 @@ export class PromptExtension {
     }
   }
 
-  private stop(): void {
+  private async stop(quit = false): Promise<void> {
     const runtime = this.runtime;
     if (!runtime) return;
     this.runtime = undefined;
+    runtime.attachmentSubmission?.dispose();
+    const attachmentsClosed = runtime.attachments?.dispose(quit);
     this.prediction?.dispose();
     this.stopConversationWatch(runtime);
     runtime.store.dispose();
@@ -330,6 +381,7 @@ export class PromptExtension {
         // 宿主正在重置时恢复失败不阻断退出。
       }
     }
+    await attachmentsClosed;
   }
 
   private warnEditorConflict(ctx: ExtensionContext): void {

@@ -18,9 +18,9 @@ Working…                                                    Session title
 
 | Component | Verified version |
 |---|---|
-| Pi | 1.7.0 |
+| Pi | 媒体附件：官方 1.9.1；历史状态带验证见兼容文档 |
 | Node | v25.9.0 |
-| `@jackice/pi-ui` | 0.9.0 |
+| `@jackice/pi-ui` | 媒体实现依赖范围 `^0.11.6` |
 | Platform | macOS arm64 (Ghostty/tmux PTY, 100×24 and 120×30) |
 
 The extension uses Pi's public editor hooks, native activity indicator, `setEditorComponent`, `getContextUsage`, and session APIs. Only `footerMode: "none"` calls `setFooter`, to install a zero-row component. No private fields, `Reflect`, deep imports, or monkey patching.
@@ -31,7 +31,7 @@ The extension uses Pi's public editor hooks, native activity indicator, `setEdit
 pi install npm:@jackice/pi-prompt
 ```
 
-`@jackice/pi-ui@0.9.0` is a pinned regular dependency so the Pi installer resolves it automatically. A peer dependency would not be installed by the Pi installer and would make the extension fail to load.
+`@jackice/pi-ui` 是普通运行依赖（当前范围 `^0.11.6`），由 Pi 安装器解析；Pi 宿主仍为开放 peer 范围。版本范围不代表所有组合已验收，媒体功能当前实测官方 Pi 1.9.1。
 
 ## Configuration
 
@@ -75,6 +75,14 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
 - `segments.left` and `segments.right` select the main status band's fields. With `footerMode: "none"`, `metaSegments` merges fields into that band, and `detailSegments` puts fields on a separate line above the input. The detail line is omitted when none of its fields can be displayed. A field appears once: explicitly placed main-band fields take priority, then detail fields, then metadata.
 - With `icons=ascii`, the prefix and brand must be ASCII; separators and the gauge use ASCII glyphs.
 - The Git provider starts only when a `git` segment is in use or `git.enabled` is `true`.
+
+### 图片附件与可选视频拼图（0.6.0）
+
+`/prompt-attach add "<path>"` 导入图片，`list/remove/clear/retry/status` 管理会话内草稿。普通文本 Enter 保留原文与原生图片，并追加当前 ready 附件；纯图片用 `/prompt-attach send`。只有会话持久化记录可唯一归因时才释放；状态未确认时保留、不自动重发，可经 `discard-unconfirmed` 确认后丢弃本地副本。
+
+附件管理默认开启，`attachments.enabled=false` 可关闭。视频默认关闭；显式设置 `attachments.video.enabled=true` 并安装 FFmpeg/ffprobe 后，默认将6帧均匀采样合成为一张960×360 PNG提交，不含音轨或完整视频，可能遗漏瞬间。
+
+**0.6.0 在指定 Ghostty/tmux 环境支持缩略图，其余环境保守降级文本；已完成生产入口与实际安装包验收。** 不支持原生Ctrl+V自动预览、原生历史大图或空编辑器Enter直接发送纯图。 后置扩展剥图/替图等组合不受支持，保留附件不等于阻止纯文字发送。会话/树切换、reload和退出会丢弃未发送草稿。使用前请读[媒体附件说明](docs/media-attachments.md)，包括模型能力、资源预算、未确认恢复与视频配置。
 
 ### 下一步补全（0.5.0 自行试用）
 

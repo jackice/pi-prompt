@@ -43,6 +43,7 @@ function createSession(cwd: string, id: string, name?: string, options: { mode?:
         factory = next;
       },
       setFooter: () => {},
+      setWidget: () => {},
       notify: () => {},
     },
     sessionManager: {

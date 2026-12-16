@@ -52,7 +52,7 @@ function harness(options: { enabled?: boolean; supports?: boolean; preset?: stri
         editor = next?.({ mode: 'fullscreen', terminal, requestRender: render, hasOverlay: () => false } as unknown as TUI,
           { borderColor: (text: string) => text, selectList: {} } as unknown as EditorTheme, { matches: () => false } as unknown as KeybindingsManager);
         if (editor) editor.focused = true;
-      }, getEditorText: () => editor?.getText() ?? '', notify,
+      }, getEditorText: () => editor?.getText() ?? '', setWidget() {}, notify,
     },
   } as unknown as ExtensionContext;
   const pi = { on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => handlers.set(event, handler),

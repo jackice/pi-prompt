@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { VideoOptions } from "./attachments/video.ts";
 
 import { displayWidth } from "@jackice/pi-ui";
 
@@ -44,6 +45,8 @@ export interface PromptConfig {
   sessionTitle: { autoName: boolean };
   conversationTimer: { enabled: boolean };
   composerPredictions: { enabled: boolean };
+  attachments: { enabled: boolean; maxCount: number; maxImageBytes: number; video: VideoOptions;
+    preview: { enabled: boolean; maxWidthCells: number; maxHeightCells: number; columns: number; maxWidgetRows: number } };
   footerMode: FooterMode;
   segments: { left: SegmentId[]; right: SegmentId[] };
   metaSegments: SegmentId[];
@@ -85,6 +88,10 @@ const NATIVE_BASE: PromptConfig = {
   sessionTitle: { autoName: true },
   conversationTimer: { enabled: true },
   composerPredictions: { enabled: false },
+  attachments: { enabled: true, maxCount: 8, maxImageBytes: 20 * 1024 * 1024,
+    preview: { enabled: true, maxWidthCells: 24, maxHeightCells: 8, columns: 2, maxWidgetRows: 10 },
+    video: { enabled: false, ffmpegPath: "ffmpeg", ffprobePath: "ffprobe", frameCount: 6, columns: 3,
+      cellWidth: 320, cellHeight: 180, maxDurationSeconds: 1800, maxFileBytes: 1073741824, timeoutMs: 60000 } },
   footerMode: "native",
   segments: { left: ["brand", "model"], right: ["token_rate"] },
   metaSegments: [],
@@ -221,6 +228,52 @@ function mergeBase(footerMode: FooterMode, raw: Record<string, unknown>, errors:
       errors.push("composerPredictions 必须仅含布尔 enabled；预测已关闭（已忽略）");
     } else {
       config.composerPredictions.enabled = prediction.enabled === true;
+    }
+  }
+  if (raw.attachments !== undefined) {
+    if (!isRecord(raw.attachments)) errors.push("attachments 必须是对象");
+    else {
+      const value = raw.attachments;
+      config.attachments.enabled = asBoolean(value.enabled, "attachments.enabled", errors, config.attachments.enabled);
+      if (value.preview !== undefined) {
+        if (!isRecord(value.preview)) errors.push("attachments.preview 必须是对象");
+        else {
+          const preview = config.attachments.preview;
+          preview.enabled = asBoolean(value.preview.enabled, "attachments.preview.enabled", errors, preview.enabled);
+          for (const [field, min, max] of [["maxWidthCells", 1, 48], ["maxHeightCells", 1, 8], ["columns", 1, 4], ["maxWidgetRows", 3, 10]] as const) {
+            const count = asFinite(value.preview[field], `attachments.preview.${field}`, errors, preview[field], min, max);
+            if (!Number.isInteger(count)) errors.push(`attachments.preview.${field} 必须是整数`);
+            else preview[field] = count;
+          }
+        }
+      }
+      if (value.video !== undefined) {
+        if (!isRecord(value.video)) errors.push("attachments.video 必须是对象");
+        else {
+          const rawVideo = value.video;
+          const video = config.attachments.video;
+          video.enabled = asBoolean(rawVideo.enabled, "attachments.video.enabled", errors, video.enabled);
+          for (const field of ["ffmpegPath", "ffprobePath"] as const) {
+            const path = asString(rawVideo[field], `attachments.video.${field}`, errors, video[field]);
+            if (!path.trim() || /[\p{Cc}\p{Cf}]/u.test(path)) errors.push(`attachments.video.${field} 必须是无控制字符的非空可执行路径`);
+            else video[field] = path;
+          }
+          for (const [field, min, max] of [["frameCount", 1, 12], ["columns", 1, 12], ["cellWidth", 64, 640],
+            ["cellHeight", 64, 640], ["maxDurationSeconds", 1, 1800], ["maxFileBytes", 1, 1073741824], ["timeoutMs", 100, 120000]] as const) {
+            const count = asFinite(rawVideo[field], `attachments.video.${field}`, errors, video[field], min, max);
+            if (!Number.isInteger(count)) errors.push(`attachments.video.${field} 必须是整数`);
+            else video[field] = count;
+          }
+          if (video.columns * video.cellWidth > 2000 || Math.ceil(video.frameCount / video.columns) * video.cellHeight > 2000) {
+            errors.push("attachments.video 拼图总尺寸不得超过2000×2000");
+          }
+        }
+      }
+      for (const [field, max] of [["maxCount", 8], ["maxImageBytes", 20 * 1024 * 1024]] as const) {
+        const count = asFinite(value[field], `attachments.${field}`, errors, config.attachments[field], 1, max);
+        if (!Number.isInteger(count)) errors.push(`attachments.${field} 必须是整数`);
+        else config.attachments[field] = count;
+      }
     }
   }
   if (raw.shape !== undefined) {
