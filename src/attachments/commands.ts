@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, isKeyRepeat, matchesKey, stripTerminalSequences, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
 import { AttachmentStore, type DraftAttachment } from "./store.ts";
 import type { Component } from "@earendil-works/pi-tui";
 
@@ -45,21 +45,17 @@ export function describeAttachment(item: DraftAttachment): string {
 
 export class AttachmentCommands {
   private disposed = false;
-  private selection: string | undefined;
-  private visibleIds: readonly string[] = [];
-  private legacyDeleteGuard: "backspace" | "delete" | undefined;
   private readonly unsubscribe: () => void;
 
   constructor(
     private readonly store: AttachmentStore,
     private readonly ctx: ExtensionContext,
-    private readonly requestRender: () => void,
+    requestRender: () => void,
     captureTui?: (tui: TUI) => void,
     private readonly submission?: AttachmentSubmissionCommands,
     private readonly graphics?: AttachmentGraphicsCommands,
   ) {
     this.unsubscribe = store.subscribe(() => {
-      if (!store.list().some(item => item.id === this.selection) || store.list().some(item => item.status === "reserved")) this.selection = undefined;
       if (this.graphics) void this.graphics.refresh();
       requestRender();
     });
@@ -71,7 +67,7 @@ export class AttachmentCommands {
           if (this.disposed || width < 1) return [];
           const items = this.store.list();
           if (!items.length) return [];
-          return items.map(item => `${item.id === this.selection ? "› " : ""}▧ #${item.ordinal} ${item.width && item.height ? `${item.width}×${item.height}` : item.name}${item.status === "ready" ? "" : ` · ${item.status === "preparing" ? "准备中" : item.status === "reserved" ? "待确认" : item.error?.message ?? "准备失败"}`}`)
+          return items.map(item => `▧ #${item.ordinal} ${item.width && item.height ? `${item.width}×${item.height}` : item.name}${item.status === "ready" ? "" : ` · ${item.status === "preparing" ? "准备中" : item.status === "reserved" ? "待确认" : item.error?.message ?? "准备失败"}`}`)
             .map(line => stripTerminalSequences(truncateToWidth(line, width)));
         },
         invalidate() {},
@@ -135,45 +131,11 @@ export class AttachmentCommands {
     return true;
   }
 
-  selectedId(): string | undefined { return this.selection; }
+  draftEntries(): readonly DraftAttachment[] { return this.disposed ? [] : this.store.list(); }
 
-  setVisibleAttachmentIds(ids: readonly string[]): void { this.visibleIds = [...ids]; }
-
-  handleAttachmentInput(data: string, empty: boolean): boolean {
-    if (this.disposed || isKeyRelease(data)) return false;
-    const items = this.store.list();
-    const selected = items.findIndex(item => item.id === this.selection);
-    if (!empty || items.length === 0 || items.some(item => item.status === "reserved")) {
-      if (this.selection !== undefined) { this.selection = undefined; this.requestRender(); }
-      return false;
-    }
-    if (isKeyRepeat(data)) return selected >= 0 && (matchesKey(data, "backspace") || matchesKey(data, "delete"));
-    const deleteKey = matchesKey(data, "backspace") ? "backspace" : matchesKey(data, "delete") ? "delete" : undefined;
-    if (this.legacyDeleteGuard !== undefined) {
-      if (deleteKey === this.legacyDeleteGuard) return true;
-      this.legacyDeleteGuard = undefined;
-    }
-    if (selected < 0) {
-      if (!matchesKey(data, "backspace")) return false;
-      const target = items.findLast(item => this.visibleIds.includes(item.id)) ?? items.at(-1)!;
-      this.selection = target.id;
-    } else if (matchesKey(data, "backspace") || matchesKey(data, "delete")) {
-      this.store.remove(items[selected]!.id);
-      this.selection = undefined;
-      this.legacyDeleteGuard = deleteKey;
-    } else if (matchesKey(data, "left") || matchesKey(data, "right")) {
-      const navigable = this.visibleIds.length > 0 ? items.filter(item => this.visibleIds.includes(item.id)) : items;
-      const visibleSelected = navigable.findIndex(item => item.id === this.selection);
-      const next = visibleSelected + (matchesKey(data, "left") ? -1 : 1);
-      this.selection = navigable[Math.max(0, Math.min(navigable.length - 1, next))]!.id;
-    } else {
-      this.selection = undefined;
-      this.legacyDeleteGuard = undefined;
-      this.requestRender();
-      return matchesKey(data, "escape");
-    }
-    this.requestRender();
-    return true;
+  removeInline(id: string): boolean {
+    if (this.disposed || this.store.list().some(item => item.status === "reserved")) return false;
+    return this.store.remove(id);
   }
 
   clear(): void { if (!this.disposed) this.store.reset(); }

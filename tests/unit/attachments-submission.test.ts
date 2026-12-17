@@ -49,6 +49,14 @@ function content(result: InputEventResult | void) {
 }
 
 describe("AttachmentSubmission", () => {
+  it("仅标记Enter走唯一纯图提交，未确认时禁止重复", async () => {
+    const f = await fixture();
+    expect(f.submission.sendInline(f.ctx)).toBe(true);
+    expect(f.pi.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(f.pi.sendUserMessage).toHaveBeenCalledWith([image]);
+    expect(f.submission.sendInline(f.ctx)).toBe(false);
+    expect(f.pi.sendUserMessage).toHaveBeenCalledTimes(1);
+  });
   it("原生文字只transform一次，保留native顺序，事件/新branch/真实JSONL共同确认后释放", async () => {
     const f = await fixture();
     const result = f.input("analyze", [native]);

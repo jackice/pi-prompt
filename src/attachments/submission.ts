@@ -172,20 +172,28 @@ export class AttachmentSubmission {
   }
 
   send(ctx: ExtensionContext): void {
-    if (this.#disposed) return;
-    if (this.#attempt) {
-      this.#notify(ctx, "该批附件仍待确认，禁止再次发送；请核对历史或人工 discard。 ");
-      return;
-    }
-    if (!ctx.hasUI || !ctx.isIdle() || ctx.ui.getEditorText() !== "") {
+    if (ctx.ui.getEditorText() !== "") {
       this.#notify(ctx, "纯图发送需要空编辑器和空闲互动会话；原文字与附件草稿已保留。 ");
       return;
     }
-    if (!this.#visual(ctx)) return;
+    this.sendInline(ctx);
+  }
+
+  sendInline(ctx: ExtensionContext): boolean {
+    if (this.#disposed) return false;
+    if (this.#attempt) {
+      this.#notify(ctx, "该批附件仍待确认，禁止再次发送；请核对历史或人工 discard。 ");
+      return false;
+    }
+    if (!ctx.hasUI || !ctx.isIdle()) {
+      this.#notify(ctx, "纯图发送需要空编辑器和空闲互动会话；原文字与附件草稿已保留。 ");
+      return false;
+    }
+    if (!this.#visual(ctx)) return false;
     const snapshot = this.store.snapshotReady();
     if (!snapshot) {
       this.#notify(ctx, "没有准备完成的图片附件。 ");
-      return;
+      return false;
     }
     // 独立图片对象用于跨异步处理器一次性关联自身的 extension 输入。
     const images = snapshot.images.map(image => ({ ...image }));
@@ -197,6 +205,7 @@ export class AttachmentSubmission {
       this.#unconfirmed(attempt);
       this.#notify(ctx, "提交状态未确认，附件仍保留；不会自动重发。 ");
     }
+    return true;
   }
 
   async discard(ctx: ExtensionContext): Promise<void> {

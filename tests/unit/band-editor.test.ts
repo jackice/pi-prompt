@@ -4,7 +4,7 @@ import type { EditorTheme, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
 import type { KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 
-import { BandEditor } from "../../src/composer/native-editor.ts";
+import { BandEditor, type BandEditorSource } from "../../src/composer/native-editor.ts";
 
 function createEditor(
   status = "φ > GPT high   2% ───────── 500K",
@@ -14,7 +14,9 @@ function createEditor(
   detail?: string,
   prediction?: { candidate(): string | null; isCurrent(): boolean },
   importMedia?: (paths: readonly string[]) => boolean,
-  attachmentInput?: (data: string, empty: boolean) => boolean,
+  attachmentDraft?: BandEditorSource["attachmentDraft"],
+  submitAttachments?: () => boolean,
+  attachmentWarning?: (message: string) => void,
 ) {
   const tui = {
     mode: "fullscreen",
@@ -25,7 +27,7 @@ function createEditor(
     borderColor: (text: string) => text,
     selectList: {},
   } as unknown as EditorTheme;
-  const keybindings = { matches: () => false } as unknown as KeybindingsManager;
+  const keybindings = { matches: (data: string, action: string) => data === "\x1b\r" && action === "app.message.followUp" } as unknown as KeybindingsManager;
   return new BandEditor(tui, theme, keybindings, {
     renderBands: () => ({ status, detail }),
     renderTitle: typeof title === "function" ? title : () => title,
@@ -33,7 +35,9 @@ function createEditor(
     ascii: () => false,
     ...(prediction ? { prediction } : {}),
     ...(importMedia ? { importMedia } : {}),
-    ...(attachmentInput ? { attachmentInput } : {}),
+    ...(attachmentDraft ? { attachmentDraft } : {}),
+    ...(submitAttachments ? { submitAttachments } : {}),
+    ...(attachmentWarning ? { attachmentWarning } : {}),
   });
 }
 
@@ -55,23 +59,359 @@ function event(patch: Partial<TuiMouseEvent>): TuiMouseEvent {
 }
 
 describe("BandEditor", () => {
-  it("附件键盘处理消费选择删除而普通中文草稿仍原生编辑", () => {
-    const handler = vi.fn((data: string, empty: boolean) => empty && data === "\x7f");
-    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined, handler);
-    editor.handleInput("\x7f");
-    expect(handler).toHaveBeenLastCalledWith("\x7f", true);
-    editor.handleInput("中文");
-    editor.handleInput("\x7f");
-    expect(handler).toHaveBeenLastCalledWith("\x7f", false);
-    expect(editor.getText()).toBe("中");
+  function attached(submitAttachments?: () => boolean) {
+    const items: { id: string; ordinal: number; status: string }[] = [];
+    const remove = vi.fn((id: string) => {
+      const index = items.findIndex(item => item.id === id);
+      if (index < 0) return false;
+      items.splice(index, 1);
+      return true;
+    });
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      { list: () => items, remove }, submitAttachments);
+    const add = (id = "image-a", ordinal = 1) => {
+      items.push({ id, ordinal, status: "ready" });
+      editor.syncAttachments();
+    };
+    return { editor, items, remove, add };
+  }
+
+  it("在真实中文光标插入身份标记，手写编号保留为正文", () => {
+    const { editor, add } = attached();
+    editor.setText("手写#1 中文尾");
+    editor.handleInput("\x1b[D");
+    add();
+    expect(editor.getText()).toBe("手写#1 中文▧ #1尾");
+    expect(editor.attachmentText()).toBe("手写#1 中文尾");
   });
-  it("bracketed paste会先取消附件选择再原样处理粘贴内容", () => {
-    const attachmentInput = vi.fn(() => false);
-    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined, attachmentInput);
-    editor.handleInput("\x1b[200~plain words\x1b[201~");
-    expect(attachmentInput).toHaveBeenCalledWith("\x1b[200~plain words\x1b[201~", true);
-    expect(editor.getText()).toContain("plain words");
-    expect(attachmentInput).toHaveBeenLastCalledWith("\x1b[200~plain words\x1b[201~", true);
+
+  it.each(["\x7f", "\x1b[3~"])("标记内部光标一次整体删除且只移除对应ID：%j", key => {
+    const { editor, add, remove } = attached();
+    editor.setText("中文尾");
+    editor.handleInput("\x1b[D");
+    add();
+    editor.handleInput("\x1b[D");
+    editor.handleInput(key);
+    expect(editor.getText()).toBe("中文尾");
+    expect(editor.getCursor()).toEqual({ line: 0, col: 2 });
+    expect(remove).toHaveBeenCalledExactlyOnceWith("image-a");
+  });
+
+  it("公开鼠标定位编号后退格整体删除", () => {
+    const { editor, add, remove } = attached();
+    editor.setText("中文");
+    add();
+    editor.insertTextAtCursor("尾");
+    editor.render(40);
+    editor.handleMouse(event({ x: 10, y: 2 }));
+    editor.handleInput("\x7f");
+    expect(editor.getText()).toBe("中文尾");
+    expect(remove).toHaveBeenCalledWith("image-a");
+  });
+
+  it("多行emoji插入和分块粘贴更新range且复制标记不绑定", () => {
+    const { editor, add, items } = attached();
+    editor.setText("尾");
+    editor.handleInput("\x1b[H");
+    add();
+    editor.handleInput("\x1b[H");
+    editor.insertTextAtCursor("中文😀\n");
+    editor.handleInput("\x1b[200~复制▧ #1\n");
+    editor.handleInput("粘贴\x1b[201~");
+    expect(editor.attachmentText()).toBe("中文😀\n复制▧ #1\n粘贴尾");
+    items.splice(0);
+    editor.syncAttachments();
+    expect(editor.getText()).toBe("中文😀\n复制▧ #1\n粘贴尾");
+  });
+
+  it("在编号内部输入移到其右侧而不破坏身份", () => {
+    const { editor, add } = attached();
+    add();
+    editor.handleInput("\x1b[D");
+    editor.handleInput("字");
+    expect(editor.getText()).toBe("▧ #1字");
+    expect(editor.attachmentText()).toBe("字");
+  });
+
+  it("删除后连续undo不恢复附件或有效孤标记，普通正文undo仍有效", () => {
+    const { editor, add, items } = attached();
+    editor.setText("正文");
+    add();
+    editor.handleInput("\x7f");
+    for (let i = 0; i < 7; i++) {
+      editor.handleInput("\x1f");
+      expect(editor.getText()).not.toContain("▧");
+      expect(items).toEqual([]);
+    }
+    editor.insertTextAtCursor("新正文");
+    editor.handleInput("\x1f");
+    expect(editor.getText()).not.toContain("新正文");
+  });
+
+  it("多个原生大paste与手写编号正文完整剥离真实附件range", () => {
+    const { editor, add } = attached();
+    const first = "甲".repeat(1100);
+    const second = "乙".repeat(1200);
+    editor.handleInput(`\x1b[200~${first}\x1b[201~`);
+    add();
+    editor.handleInput(`\x1b[200~${second}\x1b[201~`);
+    editor.insertTextAtCursor("手写▧ #1");
+    expect(editor.attachmentText()).toBe(first + second + "手写▧ #1");
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith(first + second + "手写▧ #1");
+  });
+
+  it("标记中间开始paste时不拆散身份，分块控制字节不删除附件", () => {
+    const { editor, add, items } = attached();
+    add();
+    editor.handleInput("\x1b[D");
+    editor.handleInput("\x1b[200~");
+    editor.handleInput("\x7f");
+    editor.handleInput("粘贴\x1b[201~");
+    expect(editor.getText()).toBe("▧ #1\x7f粘贴");
+    expect(items).toHaveLength(1);
+  });
+
+  it("正文Enter只提交剥离标记后的原文一次", () => {
+    const { editor, add } = attached();
+    editor.setText("请分析");
+    add();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("请分析");
+    expect(editor.getText()).toBe("");
+  });
+
+  it("纯标记Enter只走显式附件提交，拒绝时保留草稿", () => {
+    const send = vi.fn(() => false);
+    const { editor, add } = attached(send);
+    add();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(editor.getText()).toBe("▧ #1");
+    send.mockReturnValue(true);
+    editor.handleInput("\r");
+    expect(editor.getText()).toBe("");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("同步Store通知不会重复删除两侧正文且reserved更新不重插已提交标记", () => {
+    const items: { id: string; ordinal: number; status: string }[] = [];
+    let editor: BandEditor;
+    editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+      list: () => items,
+      remove: () => { items.splice(0); editor.syncAttachments(); return true; },
+    });
+    editor.setText("前后");
+    editor.handleInput("\x1b[D");
+    items.push({ id: "image", ordinal: 1, status: "ready" });
+    editor.syncAttachments();
+    editor.handleInput("\x7f");
+    expect(editor.getText()).toBe("前后");
+    items.push({ id: "next", ordinal: 2, status: "ready" });
+    editor.syncAttachments();
+    editor.onSubmit = () => {};
+    editor.handleInput("\r");
+    items[0]!.status = "reserved";
+    editor.syncAttachments();
+    expect(editor.getText()).toBe("");
+  });
+
+  it("冻结附件拒绝原生整行删除并保留正文与身份", () => {
+    const { editor, add, items, remove } = attached();
+    editor.setText("正文");
+    add();
+    items[0]!.status = "reserved";
+    editor.handleInput("\x15");
+    expect(editor.getText()).toBe("正文▧ #1");
+    expect(editor.attachmentText()).toBe("正文");
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("撤销附件插入时同步通知不得删除撤销后的正文", () => {
+    const items: { id: string; ordinal: number; status: string }[] = [];
+    let editor: BandEditor;
+    editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined, {
+      list: () => items,
+      remove: () => { items.splice(0); editor.syncAttachments(); return true; },
+    });
+    editor.handleInput("甲");
+    editor.handleInput(" ");
+    items.push({ id: "image", ordinal: 1, status: "ready" });
+    editor.syncAttachments();
+    editor.handleInput("\x1f");
+    expect(editor.getText()).toBe("甲 ");
+  });
+
+  it("删除附件后的连续撤销可以到达原有正文编辑", () => {
+    const { editor, add } = attached();
+    editor.handleInput("前文");
+    editor.handleInput(" ");
+    add();
+    editor.handleInput("\x7f");
+    for (let i = 0; i < 12 && editor.getText().length; i++) editor.handleInput("\x1f");
+    expect(editor.getText()).toBe("");
+  });
+
+  it("原生大paste删除重编号后剥标记不删正文", () => {
+    const { editor, add } = attached();
+    editor.handleInput(`\x1b[200~${"甲".repeat(1100)}\x1b[201~`);
+    editor.handleInput(`\x1b[200~${"乙".repeat(1200)}\x1b[201~`);
+    add();
+    editor.handleInput("\x1b[H");
+    editor.handleInput("\x1b[C");
+    editor.handleInput("\x7f");
+    expect(editor.attachmentText()).toBe("乙".repeat(1200));
+    expect(editor.getExpandedText()).toBe("乙".repeat(1200));
+  });
+
+  it("附件位于两个大paste之间时删除前方paste不误删附件", () => {
+    const { editor, add, remove, items } = attached();
+    editor.handleInput(`\x1b[200~${"甲".repeat(1100)}\x1b[201~`);
+    add();
+    editor.handleInput(`\x1b[200~${"乙".repeat(1200)}\x1b[201~`);
+    editor.handleInput("\x1b[H");
+    editor.handleInput("\x1b[C");
+    editor.handleInput("\x7f");
+    expect(remove).not.toHaveBeenCalled();
+    expect(items).toHaveLength(1);
+    expect(editor.getText()).toBe("▧ #1[paste #1 1200 chars]");
+    expect(editor.attachmentText()).toBe("乙".repeat(1200));
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("乙".repeat(1200));
+  });
+
+  it("多行大paste重新编号后仍完整展开", () => {
+    const { editor, add } = attached();
+    const first = "甲\n".repeat(11);
+    const second = "乙乙\n".repeat(12);
+    editor.handleInput(`\x1b[200~${first}\x1b[201~`);
+    editor.handleInput(`\x1b[200~${second}\x1b[201~`);
+    add();
+    editor.handleInput("\x1b[H");
+    editor.handleInput("\x1b[C");
+    editor.handleInput("\x7f");
+    expect(editor.attachmentText()).toBe(second);
+  });
+
+  it("纯标记AltEnter只调用显式附件发送且不调用followup", () => {
+    const send = vi.fn(() => true);
+    const { editor, add } = attached(send);
+    add();
+    const followUp = vi.fn();
+    editor.onAction("app.message.followUp", followUp);
+    editor.handleInput("\x1b\r");
+    expect(send).toHaveBeenCalledExactlyOnceWith();
+    expect(followUp).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("");
+  });
+
+  it("followup公开expanded出口和原生应用提交均只提供正文", () => {
+    const { editor, add, items } = attached();
+    editor.setText("followup");
+    add();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.onExtensionShortcut = data => {
+      if (data !== "\x1b\r") return false;
+      const text = editor.getExpandedText();
+      editor.setText("");
+      editor.onSubmit?.(text);
+      return true;
+    };
+    editor.handleInput("\x1b\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("followup");
+    expect(items).toHaveLength(1);
+  });
+
+  it("autocomplete确认直接提交也剥标记且不删Store", async () => {
+    vi.useFakeTimers();
+    try {
+      const { editor, add, items } = attached();
+      editor.setText("/re");
+      add();
+      editor.handleInput("\x1b[H");
+      editor.handleInput("\x1b[C");
+      editor.handleInput("\x1b[C");
+      editor.handleInput("\x1b[C");
+      editor.setAutocompleteProvider({
+        getSuggestions: async () => ({ prefix: "/re", items: [{ value: "/reload", label: "/reload" }] }),
+        applyCompletion: () => ({ lines: ["/reload▧ #1"], cursorLine: 0, cursorCol: 7 }),
+      });
+      editor.handleInput("\t");
+      await vi.runAllTimersAsync();
+      const submit = vi.fn();
+      editor.onSubmit = submit;
+      editor.handleInput("\r");
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(submit.mock.calls[0]?.[0]).not.toContain("▧");
+      expect(items).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("来源窗口溢出后无附件普通正文仍可全部撤销", () => {
+    const { editor } = attached();
+    for (let i = 0; i < 280; i++) editor.insertTextAtCursor("字");
+    for (let i = 0; i < 281; i++) editor.handleInput("\x1f");
+    expect(editor.getText()).toBe("");
+  });
+
+  it("手写原生paste形状文本不被误认成未知展开", () => {
+    const { editor, add } = attached();
+    editor.setText("手写[paste #9 1200 chars]以及[paste #8 +12 lines]");
+    add();
+    expect(editor.attachmentText()).toBe("手写[paste #9 1200 chars]以及[paste #8 +12 lines]");
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("手写[paste #9 1200 chars]以及[paste #8 +12 lines]");
+  });
+
+  it("未知多行paste映射与真实marker同时存在时明确拒绝发送且保留草稿", () => {
+    const items: { id: string; ordinal: number; status: string }[] = [];
+    const warning = vi.fn();
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      { list: () => items, remove: () => false }, undefined, warning);
+    editor.handleInput(`\x1b[200~${"未知多行\n".repeat(12)}\x1b[201~`);
+    editor.setText("");
+    editor.handleInput("\x1f");
+    items.push({ id: "image", ordinal: 1, status: "ready" });
+    editor.syncAttachments();
+    const draft = editor.getText();
+    expect(() => editor.attachmentText()).toThrow("附件标记位置无法安全映射");
+    expect(editor.getExpandedText()).toContain("未知多行\n".repeat(12));
+    expect(editor.getExpandedText()).toContain("▧ #1");
+    const externalRead = vi.fn();
+    editor.onExtensionShortcut = data => {
+      if (data !== "\x07") return false;
+      externalRead(editor.getExpandedText());
+      return true;
+    };
+    expect(() => editor.handleInput("\x07")).not.toThrow();
+    expect(externalRead).toHaveBeenCalledExactlyOnceWith(editor.getExpandedText());
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    editor.handleInput("\x1b\r");
+    expect(submit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe(draft);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("附件标记位置无法安全映射"));
+  });
+
+  it("host清空不删除Store且不重新插入旧快照", () => {
+    const { editor, add, remove } = attached();
+    add();
+    editor.setText("");
+    editor.syncAttachments();
+    expect(remove).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("");
   });
 
   it("明确粘贴的媒体成为附件且保留原草稿，不提交路径", () => {

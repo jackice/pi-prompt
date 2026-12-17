@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.3 — 2026-12-17
+
+- Insert identity-bound attachment labels at the editor cursor. Backspace/Delete removes the entire label and its image without the previous empty-editor selection mode; handwritten labels remain ordinary text.
+- Strip attachment labels from native text, follow-up, and autocomplete submissions. Allow image-only Enter through one explicit image submission path, without synthetic prompt text.
+- Verify real mouse positioning and deletion in official Pi 1.9.1 fullscreen mode. Regular mode supports keyboard positioning only because the host does not route mouse input there.
+- Keep attachment undo restoration unsupported. Beyond the bounded 256-entry provenance window, native history may restore ordinary stale label text without restoring an image. Refuse submissions when native large-paste offsets cannot be mapped safely, preserving the draft instead of corrupting it. This release accepts these documented limitations; it does not claim unrestricted history or regular-mode mouse support.
+
 ## 0.6.2 — 2026-12-17
 
 - Add compact, theme-aware image and video attachment cards with direct keyboard selection and deletion. Protect non-empty drafts and reserved submissions, and keep navigation within visible text-fallback items.

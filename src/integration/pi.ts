@@ -351,9 +351,9 @@ export class PromptExtension {
       const graphics = new AttachmentGraphics(store, ctx, () => this.pi.getSettings?.().terminal ?? {},
         runtime.config.attachments.preview, () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; },
         { status: () => runtime.attachmentSubmission?.status() ?? "无待确认提交", describe: describeAttachment,
-          selectedId: () => runtime.attachments?.selectedId(), visibleIds: ids => runtime.attachments?.setVisibleAttachmentIds(ids) });
+        });
       runtime.attachments = new AttachmentCommands(store, ctx,
-        () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
+        () => { runtime.editor?.syncAttachments(); runtime.scheduler.requestThrottled(); }, tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
     }
     this.startPrediction(runtime);
     if (usesGit(this.config)) this.startGit(runtime);
@@ -412,8 +412,12 @@ export class PromptExtension {
           : runtime.config.prefix,
         ascii: () => runtime.config.icons === "ascii",
         ...(runtime.config.attachments.enabled ? {
-          attachmentInput: (data: string, empty: boolean) => this.runtime === runtime && sameSession(runtime.ctx, ctx)
-            ? runtime.attachments?.handleAttachmentInput(data, empty) ?? false : false,
+          attachmentDraft: {
+            list: () => runtime.attachments?.draftEntries() ?? [],
+            remove: (id: string) => runtime.attachments?.removeInline(id) ?? false,
+          },
+          submitAttachments: () => runtime.attachmentSubmission?.sendInline(ctx) ?? false,
+          attachmentWarning: (message: string) => ctx.ui.notify(message, "warning"),
           importMedia: (paths: readonly string[]) => {
           if (this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return false;
           if (!runtime.config.attachments.video.enabled && paths.some(isVideoPath)) {
