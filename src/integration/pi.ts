@@ -350,7 +350,8 @@ export class PromptExtension {
       runtime.attachmentSubmission = new AttachmentSubmission(store, this.pi, () => runtime.scheduler.requestThrottled());
       const graphics = new AttachmentGraphics(store, ctx, () => this.pi.getSettings?.().terminal ?? {},
         runtime.config.attachments.preview, () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; },
-        { status: () => runtime.attachmentSubmission?.status() ?? "无待确认提交", describe: describeAttachment });
+        { status: () => runtime.attachmentSubmission?.status() ?? "无待确认提交", describe: describeAttachment,
+          selectedId: () => runtime.attachments?.selectedId(), visibleIds: ids => runtime.attachments?.setVisibleAttachmentIds(ids) });
       runtime.attachments = new AttachmentCommands(store, ctx,
         () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
     }
@@ -410,7 +411,10 @@ export class PromptExtension {
           ? (runtime.config.icons === "ascii" ? "> " : "❯ ")
           : runtime.config.prefix,
         ascii: () => runtime.config.icons === "ascii",
-        ...(runtime.config.attachments.enabled ? { importMedia: (paths: readonly string[]) => {
+        ...(runtime.config.attachments.enabled ? {
+          attachmentInput: (data: string, empty: boolean) => this.runtime === runtime && sameSession(runtime.ctx, ctx)
+            ? runtime.attachments?.handleAttachmentInput(data, empty) ?? false : false,
+          importMedia: (paths: readonly string[]) => {
           if (this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return false;
           if (!runtime.config.attachments.video.enabled && paths.some(isVideoPath)) {
             ctx.ui.notify("视频附件尚未启用；已保留原输入。请先开启 attachments.video.enabled。", "warning");

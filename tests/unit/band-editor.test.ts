@@ -14,6 +14,7 @@ function createEditor(
   detail?: string,
   prediction?: { candidate(): string | null; isCurrent(): boolean },
   importMedia?: (paths: readonly string[]) => boolean,
+  attachmentInput?: (data: string, empty: boolean) => boolean,
 ) {
   const tui = {
     mode: "fullscreen",
@@ -32,6 +33,7 @@ function createEditor(
     ascii: () => false,
     ...(prediction ? { prediction } : {}),
     ...(importMedia ? { importMedia } : {}),
+    ...(attachmentInput ? { attachmentInput } : {}),
   });
 }
 
@@ -53,6 +55,25 @@ function event(patch: Partial<TuiMouseEvent>): TuiMouseEvent {
 }
 
 describe("BandEditor", () => {
+  it("附件键盘处理消费选择删除而普通中文草稿仍原生编辑", () => {
+    const handler = vi.fn((data: string, empty: boolean) => empty && data === "\x7f");
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined, handler);
+    editor.handleInput("\x7f");
+    expect(handler).toHaveBeenLastCalledWith("\x7f", true);
+    editor.handleInput("中文");
+    editor.handleInput("\x7f");
+    expect(handler).toHaveBeenLastCalledWith("\x7f", false);
+    expect(editor.getText()).toBe("中");
+  });
+  it("bracketed paste会先取消附件选择再原样处理粘贴内容", () => {
+    const attachmentInput = vi.fn(() => false);
+    const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, undefined, attachmentInput);
+    editor.handleInput("\x1b[200~plain words\x1b[201~");
+    expect(attachmentInput).toHaveBeenCalledWith("\x1b[200~plain words\x1b[201~", true);
+    expect(editor.getText()).toContain("plain words");
+    expect(attachmentInput).toHaveBeenLastCalledWith("\x1b[200~plain words\x1b[201~", true);
+  });
+
   it("明确粘贴的媒体成为附件且保留原草稿，不提交路径", () => {
     const imported = vi.fn(() => true);
     const editor = createEditor(undefined, undefined, undefined, undefined, undefined, undefined, imported);

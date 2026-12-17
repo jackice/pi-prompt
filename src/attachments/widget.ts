@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import type { AttachmentStore, DraftAttachment } from "./store.ts";
 import { AttachmentPreview } from "./preview.ts";
@@ -15,6 +15,8 @@ export interface AttachmentGraphicsConfiguration {
 export interface AttachmentGraphicsLabels {
   status?: () => string;
   describe?: (item: DraftAttachment) => string;
+  selectedId?: () => string | undefined;
+  visibleIds?: (ids: readonly string[]) => void;
 }
 
 /** 仅依赖公开结构；旧 Pi 没有同步 renderNow 时不制备或上传图形。 */
@@ -25,6 +27,7 @@ interface GraphicsTerminal {
 
 export class AttachmentGraphics {
   private readonly preview: AttachmentPreview;
+  private theme: Pick<Theme, "fg"> | undefined;
   private tui: GraphicsTerminal | undefined;
   private facts: AttachmentTerminalState = { enabled: false, reason: "not-probed", attachment: undefined };
   private revision = 0;
@@ -93,7 +96,8 @@ export class AttachmentGraphics {
     }
   }
 
-  factory(tui: TUI): Component & { dispose(): void } {
+  factory(tui: TUI, theme?: Pick<Theme, "fg">): Component & { dispose(): void } {
+    this.theme = theme;
     // 对公开方法做结构探测，不访问旧宿主的私有渲染器。
     this.tui = { terminal: tui.terminal,
       ...("renderNow" in tui && typeof tui.renderNow === "function" ? { renderNow: () => tui.renderNow() } : {}) };
@@ -168,54 +172,66 @@ export class AttachmentGraphics {
     const limit = Math.min(10, Math.max(1, Math.floor(this.configuration.maxWidgetRows)));
     const text = (value: string, cells = columnsAvailable) => truncateToWidth(stripTerminalSequences(value), cells);
     const lines: string[] = [];
+    const visibleIds: string[] = [];
     if (items.length > 0) {
-      lines.push(text("附件 · 编号仅对应导入附件"));
-      if (limit > 1) lines.push(text(this.labels.status?.() ?? "无待确认提交"));
-      const describe = (item: DraftAttachment) => text(this.labels.describe?.(item) ?? `#${item.ordinal} ${item.name} · ${item.status}`);
+      const selectedId = this.labels.selectedId?.();
+      const color = (token: ThemeColor, value: string) => this.theme?.fg(token, value) ?? value;
+      const borderToken = (item: DraftAttachment): ThemeColor => item.id === selectedId && item.status !== "reserved" ? "borderAccent" : "border";
+      const state = (item: DraftAttachment) => item.status === "preparing" ? "准备中"
+        : item.status === "failed" ? "准备失败" : item.status === "reserved" ? "等待提交确认" : "";
       const appendText = () => {
-        const available = limit - lines.length;
-        const count = Math.max(0, Math.min(items.length, available - (items.length > available ? 1 : 0)));
-        lines.push(...items.slice(0, count).map(describe));
-        if (count < items.length) {
-          if (lines.length >= limit) lines[limit - 1] = text(`+${items.length - count} 个附件`);
-          else lines.push(text(`+${items.length - count} 个附件`));
+        const count = Math.min(items.length, limit - (items.length > limit ? 1 : 0));
+        for (let index = 0; index < count; index++) {
+          const item = items[index]!;
+          visibleIds.push(item.id);
+          const detail = [`${item.kind === "video-contact-sheet" ? "▷" : "▧"} #${item.ordinal}`,
+            item.width && item.height ? `${item.width}×${item.height}` : "", state(item), item.error?.message].filter(Boolean).join(" · ");
+          lines.push(color(item.id === selectedId && item.status !== "reserved" ? "accent" : item.status === "failed" ? "error" : "muted", text(detail)));
         }
+        if (count < items.length) lines.push(text(`+${items.length - count} 个附件`));
       };
-      if (this.closing || this.checkingTerminal || !this.facts.enabled || !this.configuration.enabled || columnsAvailable < 30 || limit - lines.length < 2) {
+      const requested = this.configuration.columns >= 4 ? 4 : this.configuration.columns >= 2 ? 2 : 1;
+      const columns = Math.min(requested, columnsAvailable >= 96 ? 4 : columnsAvailable >= 48 ? 2 : 1);
+      const groups = Math.ceil(items.length / columns);
+      const rowsPerGroup = Math.floor(limit / groups);
+      const pictureRows = Math.min(this.configuration.maxHeightCells, Math.max(0, rowsPerGroup - 2));
+      if (this.closing || this.checkingTerminal || !this.facts.enabled || !this.configuration.enabled || columnsAvailable < 30 || pictureRows < 1) {
         appendText();
       } else {
-        const requested = this.configuration.columns >= 4 ? 4 : this.configuration.columns >= 2 ? 2 : 1;
-        const columns = Math.min(requested, columnsAvailable >= 96 ? 4 : columnsAvailable >= 48 ? 2 : 1);
-        const slotWidth = Math.floor((columnsAvailable - (columns - 1)) / columns);
-        const groups = Math.ceil(items.length / columns);
-        const rowsPerGroup = Math.floor((limit - lines.length) / groups);
-        const pictureRows = Math.min(this.configuration.maxHeightCells, Math.max(0, rowsPerGroup - 1));
-        if (pictureRows < 1) {
-          appendText();
-        } else {
-          for (let offset = 0; offset < items.length && lines.length < limit; offset += columns) {
-            const group = items.slice(offset, offset + columns);
-            lines.push(group.map(item => {
-              const label = text(this.labels.describe?.(item) ?? `#${item.ordinal} ${item.name} · ${item.status}`, slotWidth);
-              return label + " ".repeat(slotWidth - visibleWidth(label));
-            }).join(" "));
-            const imageWidth = Math.min(slotWidth, this.configuration.maxWidthCells);
-            const pictures = group.map(item => this.flushing
-              ? this.preview.render(item.id, imageWidth, pictureRows)
-              : this.preview.renderStatic(item.id, imageWidth, pictureRows));
-            const height = Math.min(pictureRows, Math.max(0, ...pictures.map(picture => picture.length)));
-            for (let row = 0; row < height && lines.length < limit; row++) {
-              lines.push(group.map((item, index) => {
-                const line = pictures[index]?.[row];
+        const slotWidth = Math.min(this.configuration.maxWidthCells + 2, Math.floor((columnsAvailable - (columns - 1)) / columns));
+        const imageWidth = slotWidth - 2;
+        const rule = (item: DraftAttachment, value: string, top: boolean) => {
+          const label = text(` ${value} `, imageWidth);
+          return color(borderToken(item), `${top ? "╭" : "╰"}${label}${"─".repeat(imageWidth - visibleWidth(label))}${top ? "╮" : "╯"}`);
+        };
+        for (let offset = 0; offset < items.length; offset += columns) {
+          const group = items.slice(offset, offset + columns);
+          visibleIds.push(...group.map(item => item.id));
+          lines.push(group.map(item => rule(item, `${item.kind === "video-contact-sheet" ? "▷" : "▧"} #${item.ordinal}`, true)).join(" "));
+          const pictures = group.map(item => this.flushing
+            ? this.preview.render(item.id, imageWidth, pictureRows)
+            : this.preview.renderStatic(item.id, imageWidth, pictureRows));
+          const height = Math.min(pictureRows, Math.max(1, ...pictures.map(picture => picture.length)));
+          for (let row = 0; row < height; row++) {
+            lines.push(group.map((item, index) => {
+              const edge = color(borderToken(item), "│");
+              const line = pictures[index]?.[row];
+              if (line !== undefined) {
                 // 图形只按公开PNG几何占用cell，绝不对DCS或placeholder调用visibleWidth。
-                const used = line === undefined ? 0 : this.preview.renderedColumns(item.id, imageWidth, pictureRows);
-                return (line ?? "") + " ".repeat(Math.max(0, slotWidth - used));
-              }).join(" "));
-            }
+                const used = this.preview.renderedColumns(item.id, imageWidth, pictureRows);
+                const padding = Math.max(0, imageWidth - used);
+                return edge + " ".repeat(Math.floor(padding / 2)) + line + " ".repeat(Math.ceil(padding / 2)) + edge;
+              }
+              const message = row === 0 ? text(item.status === "failed" ? item.error?.message ?? state(item) : state(item), imageWidth) : "";
+              const padding = imageWidth - visibleWidth(message);
+              return edge + " ".repeat(Math.floor(padding / 2)) + color(item.status === "failed" ? "error" : "muted", message) + " ".repeat(Math.ceil(padding / 2)) + edge;
+            }).join(" "));
           }
+          lines.push(group.map(item => rule(item, [item.width && item.height ? `${item.width}×${item.height}` : "", state(item)].filter(Boolean).join(" · "), false)).join(" "));
         }
       }
     }
+    this.labels.visibleIds?.(visibleIds);
     const pending = this.flushing && !this.checkingTerminal ? this.preview.renderDeletes() : [];
     if (pending.length > 0) {
       if (lines.length === 0) lines.push(pending.join(""));

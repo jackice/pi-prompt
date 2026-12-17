@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2 — 2026-12-17
+
+- Add compact, theme-aware image and video attachment cards with direct keyboard selection and deletion. Protect non-empty drafts and reserved submissions, and keep navigation within visible text-fallback items.
+- Clear stale attachment selection on paste and suppress repeated legacy Backspace/Delete events from long-pressing into multiple deletions.
+
 ## 0.6.1 — 2026-12-16
 
 - Import media from explicit terminal paste boundaries and native clipboard insertion into the pending attachment list without replacing the existing draft. Preserve ordinary text, mixed input, Bash input, and rejected imports.

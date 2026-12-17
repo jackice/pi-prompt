@@ -15,6 +15,7 @@ export interface BandEditorSource {
   ascii(): boolean;
   prediction?: { candidate(): string | null; isCurrent(): boolean };
   importMedia?: (paths: readonly string[]) => boolean;
+  attachmentInput?: (data: string, empty: boolean) => boolean;
 }
 
 interface CaptureState {
@@ -82,6 +83,11 @@ export class BandEditor extends CustomEditor {
 
   override handleInput(data: string): void {
     this.clipboardImportUntil = 0;
+    const attachmentHandled = this.source.attachmentInput?.(data, this.getText().length === 0) ?? false;
+    if (attachmentHandled && !this.mediaPaste.pending && !data.includes("\x1b[200~")) {
+      this.tui.requestRender();
+      return;
+    }
     if (!this.source.importMedia || this.getText().trimStart().startsWith("!")) {
       this.handleNativeInput(data);
       return;

@@ -27,6 +27,95 @@ function harness(submission?: { send: (ctx: ExtensionContext) => void; discard: 
 }
 const settled = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
+test("编码删除键支持且keyup及长按不会连续误删", async () => {
+  const h = harness();
+  h.store.add("/tmp/a.png");
+  h.store.add("/tmp/b.png");
+  await settled();
+  expect(h.runtime.handleAttachmentInput("\x1b[127;1:3u", true)).toBe(false);
+  expect(h.runtime.selectedId()).toBeUndefined();
+  expect(h.runtime.handleAttachmentInput("\x1b[127u", true)).toBe(true);
+  expect(h.runtime.handleAttachmentInput("\x1b[127;1:2u", true)).toBe(true);
+  expect(h.store.list()).toHaveLength(2);
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(true);
+  expect(h.store.list()).toHaveLength(1);
+});
+
+test("同一legacy删除键连续重复时只删除一次，其他操作后才允许重新选择", async () => {
+  const h = harness();
+  h.store.add("/tmp/a.png");
+  h.store.add("/tmp/b.png");
+  await settled();
+  h.runtime.handleAttachmentInput("\x7f", true);
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(true);
+  expect(h.store.list()).toHaveLength(1);
+  expect(h.runtime.selectedId()).toBeUndefined();
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(true);
+  expect(h.store.list()).toHaveLength(1);
+  expect(h.runtime.selectedId()).toBeUndefined();
+  expect(h.runtime.handleAttachmentInput("x", true)).toBe(false);
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(true);
+  expect(h.runtime.selectedId()).toBe(h.store.list()[0]!.id);
+});
+
+test("超出文本卡片可见行数时Backspace不选择隐藏附件", async () => {
+  const h = harness();
+  for (let index = 0; index < 8; index++) h.store.add(`/tmp/${index}.png`);
+  await settled();
+  h.runtime.setVisibleAttachmentIds(h.store.list().slice(0, 3).map(item => item.id));
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(true);
+  expect(h.runtime.selectedId()).toBe(h.store.list()[2]!.id);
+  expect(h.runtime.selectedId()).not.toBe(h.store.list()[7]!.id);
+});
+
+test("文本降级左右导航只在当前可见附件内移动", async () => {
+  const h = harness();
+  for (let index = 0; index < 8; index++) h.store.add(`/tmp/${index}.png`);
+  await settled();
+  h.runtime.setVisibleAttachmentIds(h.store.list().slice(0, 3).map(item => item.id));
+  h.runtime.handleAttachmentInput("\x7f", true);
+  expect(h.runtime.selectedId()).toBe(h.store.list()[2]!.id);
+  expect(h.runtime.handleAttachmentInput("\x1b[C", true)).toBe(true);
+  expect(h.runtime.selectedId()).toBe(h.store.list()[2]!.id);
+  expect(h.runtime.handleAttachmentInput("\x1b[D", true)).toBe(true);
+  expect(h.runtime.selectedId()).toBe(h.store.list()[1]!.id);
+});
+
+test("空输入先选择再删除，左右切换与Escape不破坏附件", async () => {
+  const h = harness();
+  const first = h.store.add("/tmp/first.png");
+  const second = h.store.add("/tmp/second.png");
+  await settled();
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(true);
+  expect(h.runtime.selectedId()).toBe(second);
+  expect(h.store.list()).toHaveLength(2);
+  expect(h.runtime.handleAttachmentInput("\x1b[D", true)).toBe(true);
+  expect(h.runtime.selectedId()).toBe(first);
+  expect(h.runtime.handleAttachmentInput("\x1b[3~", true)).toBe(true);
+  expect(h.store.list().map(item => item.id)).toEqual([second]);
+  expect(h.runtime.selectedId()).toBeUndefined();
+  expect(h.runtime.handleAttachmentInput("\x1b", true)).toBe(false);
+  expect(h.runtime.selectedId()).toBeUndefined();
+  expect(h.runtime.handleAttachmentInput("\x7f", false)).toBe(false);
+  expect(h.store.list()).toHaveLength(1);
+});
+
+test("普通输入取消选择而原样继续，reserved和已关闭批次不能键盘移除", async () => {
+  const h = harness();
+  h.store.add("/tmp/first.png");
+  await settled();
+  h.runtime.handleAttachmentInput("\x7f", true);
+  expect(h.runtime.handleAttachmentInput("中文", true)).toBe(false);
+  expect(h.runtime.selectedId()).toBeUndefined();
+  h.runtime.handleAttachmentInput("\x7f", true);
+  h.store.snapshotReady();
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(false);
+  expect(h.runtime.selectedId()).toBeUndefined();
+  expect(h.store.list()).toHaveLength(1);
+  await h.runtime.dispose();
+  expect(h.runtime.handleAttachmentInput("\x7f", true)).toBe(false);
+});
+
 test("自然媒体批次接纳后准备，超出容量完整拒绝而不残留部分附件", async () => {
   const h = harness();
   const dir = mkdtempSync(join(tmpdir(), "media-paste-"));

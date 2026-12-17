@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Component, TUI } from "@earendil-works/pi-tui";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { AttachmentStore } from "../../src/attachments/store.ts";
 
 const mocks = vi.hoisted(() => {
@@ -33,10 +33,10 @@ import * as widgetModule from "../../src/attachments/widget.ts";
 
 const configuration = { enabled: true, maxWidthCells: 24, maxHeightCells: 8, columns: 2, maxWidgetRows: 10 };
 const safe = { enabled: true, reason: "enabled", attachment: "first" };
-async function fixture(count = 2, config = configuration) {
+async function fixture(count = 2, config = configuration, labels: widgetModule.AttachmentGraphicsLabels = {}, theme?: Pick<Theme, "fg">) {
   const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "payload", width: 2, height: 2 }) });
   for (let index = 0; index < count; index++) store.add(`${index}.png`);
-  await Promise.resolve();
+  for (let index = 0; index < count; index++) await Promise.resolve();
   const requestRender = vi.fn();
   expect(widgetModule.AttachmentGraphics, "必须提供图形Widget适配器").toBeTypeOf("function");
   let observer: ((data: string) => unknown) | undefined;
@@ -46,10 +46,10 @@ async function fixture(count = 2, config = configuration) {
   const getEditorText = vi.fn(() => "");
   const context = { ui: { onTerminalInput: vi.fn((listener: (data: string) => unknown) => { observer = listener; return unsubscribe; }), setEditorText, handleInput, getEditorText } } as unknown as ExtensionContext;
   const graphics = new widgetModule.AttachmentGraphics(store, context, () => ({ showImages: true, images: "auto" as const }), config, requestRender, undefined,
-    { status: () => "提交状态", describe: item => `#${item.ordinal} ${item.name} ${item.status}` });
+    { status: () => "提交状态", describe: item => `#${item.ordinal} ${item.name} ${item.status}`, ...labels });
   let component: Component;
   const tui = { terminal: { write: vi.fn() }, renderNow: vi.fn(() => component.render(100)) } as unknown as TUI;
-  component = graphics.factory(tui);
+  component = graphics.factory(tui, theme);
   return { store, graphics, component, tui, requestRender, preview: mocks.instances.at(-1)!, context, unsubscribe, setEditorText, handleInput, getEditorText,
     input: (data: string) => observer?.(data) };
 }
@@ -74,13 +74,13 @@ describe("AttachmentGraphics", () => {
     await graphics.close(false);
   });
 
-  it("2列/4列按槽位并排，高度最多10行，窄于30纯文本，状态与描述透传", async () => {
+  it("2列/4列紧凑卡片不超过10行，窄屏和超出卡片行数时纯文本降级", async () => {
     const { graphics, component, preview, tui } = await fixture(8, { ...configuration, columns: 4 });
     await graphics.refresh(); graphics.flush();
     const wide = vi.mocked(tui.renderNow).mock.results.at(-1)!.value as readonly string[];
     expect(wide.length).toBeLessThanOrEqual(10);
-    expect(wide[0]).toContain("附件"); expect(wide[1]).toBe("提交状态");
-    expect(wide[2]).toContain("#1"); expect(wide[2]).toContain("#4");
+    expect(wide[0]).toContain("#1"); expect(wide[0]).toContain("#4");
+    expect(wide.join("")).not.toMatch(/附件 ·|提交状态|ready|\.png/);
     expect(wide.some(line => line.includes("#8"))).toBe(true);
     preview.renderStatic.mockClear();
     const narrow = component.render(29);
@@ -90,7 +90,8 @@ describe("AttachmentGraphics", () => {
     vi.mocked(tui.renderNow).mockImplementation(() => component.render(60));
     graphics.flush();
     const medium = vi.mocked(tui.renderNow).mock.results.at(-1)!.value as readonly string[];
-    expect(medium[2]).toContain("#1"); expect(medium[2]).toContain("#2"); expect(medium[2]).not.toContain("#3");
+    expect(medium[0]).toContain("#1"); expect(medium[1]).toContain("#2");
+    expect(medium.join("")).not.toContain("PLACE:");
     await graphics.close(false);
   });
 
@@ -99,9 +100,87 @@ describe("AttachmentGraphics", () => {
     await graphics.refresh(); graphics.flush();
     const ids = store.list().map(item => item.id);
     const lines = vi.mocked(tui.renderNow).mock.results.at(-1)!.value as readonly string[];
-    expect(lines[3]).toBe(`UPLOADPLACE:${ids[0]}${" ".repeat(47)} UPLOADPLACE:${ids[1]}${" ".repeat(47)}`);
-    expect(preview.render).toHaveBeenCalledWith(ids[0], 24, 7);
-    expect(preview.renderedColumns).toHaveBeenCalledWith(ids[1], 24, 7);
+    expect(lines[1]).toBe(`│${" ".repeat(11)}UPLOADPLACE:${ids[0]}${" ".repeat(11)}│ │${" ".repeat(11)}UPLOADPLACE:${ids[1]}${" ".repeat(11)}│`);
+    expect(preview.render).toHaveBeenCalledWith(ids[0], 24, 8);
+    expect(preview.renderedColumns).toHaveBeenCalledWith(ids[1], 24, 8);
+    await graphics.close(false);
+  });
+
+  it("ready卡片仅含图标编号、图片和尺寸，不显示长文件名或空闲说明", async () => {
+    const { graphics, component, store, tui } = await fixture(1);
+    store.clear();
+    store.add("这是不应出现在卡片上的非常长的文件名.png");
+    await Promise.resolve();
+    await graphics.refresh(); graphics.flush();
+    const lines = vi.mocked(tui.renderNow).mock.results.at(-1)!.value as string[];
+    expect(lines[0]).toContain("▧ #2");
+    expect(lines[0]).toMatch(/^╭.*╮$/);
+    expect(lines[1]).toContain("PLACE:");
+    expect(lines.at(-1)).toMatch(/^╰.*2×2.*╯$/);
+    expect(lines.join("")).not.toMatch(/文件名|ready|提交状态|无待确认|编号仅/);
+    expect(lines[0]!.length).toBe(26);
+    const narrow = component.render(29);
+    expect(narrow).toEqual(["▧ #2 · 2×2"]);
+    await graphics.close(false);
+  });
+
+  it("主题边框随选中getter高亮，静态选择重绘不上传或重新制备", async () => {
+    let selected: string | undefined;
+    const theme = { fg: vi.fn((color: Parameters<Theme["fg"]>[0], value: string) => `\u001b[${color === "borderAccent" ? 33 : 36}m${value}\u001b[39m`) };
+    const { graphics, component, store, preview } = await fixture(2, configuration, { selectedId: () => selected }, theme);
+    await graphics.refresh(); graphics.flush();
+    const reconciliations = preview.reconcile.mock.calls.length;
+    const uploads = preview.render.mock.calls.length;
+    selected = store.list()[1]!.id;
+    theme.fg.mockClear();
+    const lines = component.render(100);
+    expect(theme.fg).toHaveBeenCalledWith("border", expect.stringContaining("#1"));
+    expect(theme.fg).toHaveBeenCalledWith("borderAccent", expect.stringContaining("#2"));
+    expect(lines[0]).toContain("\u001b[33m");
+    expect(lines.join("")).not.toContain("UPLOAD");
+    expect(preview.reconcile).toHaveBeenCalledTimes(reconciliations);
+    expect(preview.render).toHaveBeenCalledTimes(uploads);
+    expect(stripTerminalSequences(lines[0]!)).toContain("#2");
+    selected = undefined;
+    theme.fg.mockClear(); component.render(100);
+    expect(theme.fg).not.toHaveBeenCalledWith("borderAccent", expect.anything());
+    await graphics.close(false);
+  });
+
+  it("preparing、failed与reserved显示必要中文状态，预留项不高亮", async () => {
+    let selected: string | undefined;
+    const theme = { fg: vi.fn((_color: Parameters<Theme["fg"]>[0], value: string) => value) };
+    const { graphics, component, store } = await fixture(1, configuration, { selectedId: () => selected }, theme);
+    selected = store.list()[0]!.id;
+    const pending = Promise.withResolvers<{ mimeType: string; imageData: string; width: number; height: number }>();
+    const prepare = vi.fn().mockReturnValue(pending.promise);
+    const pendingStore = new AttachmentStore({ maxCount: 8, prepare });
+    pendingStore.add("secret-name.png");
+    const pendingGraphics = new widgetModule.AttachmentGraphics(pendingStore, {} as ExtensionContext, () => ({ showImages: true, images: "auto" }), configuration, vi.fn());
+    expect(pendingGraphics.render(100).join("")).toContain("准备中");
+    pending.reject(Object.assign(new Error("外部诊断不能泄漏"), { code: "ATTACHMENT_INVALID_IMAGE" }));
+    await Promise.resolve(); await Promise.resolve();
+    const failed = pendingGraphics.render(100).join("");
+    expect(failed).toContain("准备失败");
+    expect(failed).toContain("图片内容损坏或格式不受支持");
+    expect(failed).not.toContain("外部诊断");
+    store.snapshotReady();
+    await graphics.refresh(); graphics.flush();
+    theme.fg.mockClear();
+    expect(component.render(100).join("")).toContain("等待提交确认");
+    expect(theme.fg).not.toHaveBeenCalledWith("borderAccent", expect.anything());
+    expect(component.render(29).join("")).toContain("等待提交确认");
+    await pendingGraphics.close(false); pendingStore.dispose();
+    await graphics.close(false);
+  });
+
+  it.each([30, 47, 48, 60, 95, 96, 100])("%s列的无图首帧边框保持槽位宽度，四列布局不溢出", async width => {
+    const { graphics, component } = await fixture(4, { ...configuration, columns: 4 });
+    await graphics.refresh();
+    const lines = component.render(width);
+    expect(lines.length).toBeLessThanOrEqual(10);
+    expect(lines.every(line => visibleWidth(line) <= width)).toBe(true);
+    expect(lines.some(line => line.includes("╭"))).toBe(width >= 48);
     await graphics.close(false);
   });
 
@@ -136,7 +215,7 @@ describe("AttachmentGraphics", () => {
     await graphics.refresh();
     const lines = component.render(29);
     expect(lines).toHaveLength(5);
-    expect(lines[4]).toContain("+6");
+    expect(lines[4]).toContain("+4");
     await graphics.close(false);
   });
 
