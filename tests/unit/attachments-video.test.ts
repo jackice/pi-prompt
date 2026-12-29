@@ -310,28 +310,40 @@ describe("video contact sheet", () => {
     }
   });
 
-  it("抽帧工具非零退出不能降级为零有效帧或部分成功", async () => {
-    const broken = await fakeTool("broken-extractor", `
+  it("个别采样点抽帧非零退出时降级为其余有效帧", async () => {
+    const broken = await fakeTool("partial-failed-extractor", `
       const args=process.argv.slice(2);
       const seek=args.indexOf('-ss');
       if(seek>=0 && Number(args[seek+1])>0.4) process.exit(23);
       const child=require('node:child_process').spawnSync(${JSON.stringify(defaults.ffmpegPath)},args,{stdio:'inherit'});
       process.exit(child.status??1);
     `);
+    const result = await prepare(movie, { ffmpegPath: broken });
+    expect(result).toMatchObject({ width: 960, height: 360, video: { frameCount: 4 } });
+  });
+
+  it("全部采样点抽帧非零退出时整体失败", async () => {
+    const broken = await fakeTool("failed-extractor", `
+      const args=process.argv.slice(2);
+      const seek=args.indexOf('-ss');
+      if(seek>=0) process.exit(23);
+      const child=require('node:child_process').spawnSync(${JSON.stringify(defaults.ffmpegPath)},args,{stdio:'inherit'});
+      process.exit(child.status??1);
+    `);
     await expect(prepare(movie, { ffmpegPath: broken })).rejects.toMatchObject({ code: "VIDEO_FAILED" });
   });
 
-  it.skipIf(process.platform === "win32")("抽帧工具非零退出会取消其他活跃worker并回收全部PID", async () => {
+  it.skipIf(process.platform === "win32")("全局诊断预算超限会取消其他活跃worker并回收全部PID", async () => {
     const starts = join(directory, "nonzero-starts.jsonl");
     const ready = join(directory, "nonzero-ready.jsonl");
     await writeFile(starts, "");
     await writeFile(ready, "");
     const descendantProgram = `process.on('SIGTERM',()=>{});process.send(process.pid);setInterval(()=>{},100);`;
-    const wrapper = await fakeTool("nonzero-parallel", `const fs=require('node:fs');const cp=require('node:child_process');process.on('SIGTERM',()=>{});const child=cp.spawn(process.execPath,['-e',${JSON.stringify(descendantProgram)}],{stdio:['ignore','inherit','inherit','ipc']});const record=JSON.stringify({pid:process.pid,descendant:child.pid,directory:process.cwd()});fs.appendFileSync(${JSON.stringify(starts)},record+'\\n');child.once('message',()=>fs.appendFileSync(${JSON.stringify(ready)},record+'\\n'));const args=process.argv.slice(2);const seek=Number(args[args.indexOf('-ss')+1]);if(seek<0.1){const timer=setInterval(()=>{try{const s=fs.readFileSync(${JSON.stringify(starts)},'utf8').trim().split('\\n').filter(Boolean).length;const r=fs.readFileSync(${JSON.stringify(ready)},'utf8').trim().split('\\n').filter(Boolean).length;if(s>=3&&r>=3){clearInterval(timer);process.exit(23);}}catch{}},10);}setInterval(()=>{},100);`);
+    const wrapper = await fakeTool("nonzero-parallel", `const fs=require('node:fs');const cp=require('node:child_process');process.on('SIGTERM',()=>{});const child=cp.spawn(process.execPath,['-e',${JSON.stringify(descendantProgram)}],{stdio:['ignore','inherit','inherit','ipc']});const record=JSON.stringify({pid:process.pid,descendant:child.pid,directory:process.cwd()});fs.appendFileSync(${JSON.stringify(starts)},record+'\\n');child.once('message',()=>fs.appendFileSync(${JSON.stringify(ready)},record+'\\n'));const args=process.argv.slice(2);const seek=Number(args[args.indexOf('-ss')+1]);if(seek<0.1){const timer=setInterval(()=>{try{const s=fs.readFileSync(${JSON.stringify(starts)},'utf8').trim().split('\\n').filter(Boolean).length;const r=fs.readFileSync(${JSON.stringify(ready)},'utf8').trim().split('\\n').filter(Boolean).length;if(s>=3&&r>=3){clearInterval(timer);process.stderr.write('x'.repeat(70*1024));}}catch{}},10);}setInterval(()=>{},100);`);
     const ffprobePath = await fakeTool("nonzero-probe", "process.stdout.write(JSON.stringify({format:{duration:'1'},streams:[{index:0,codec_type:'video',width:96,height:64}]}));");
     const pending = prepare(movie, { ffprobePath, ffmpegPath: wrapper, timeoutMs: 5000 }).catch(error => error);
     try {
-      expect(await bounded(pending, 4000)).toMatchObject({ code: "VIDEO_FAILED" });
+      expect(await bounded(pending, 8000)).toMatchObject({ code: "VIDEO_FAILED" });
       const recorded = (await readFile(starts, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { pid: number; descendant: number; directory: string });
       expect(recorded).toHaveLength(3);
       for (const child of recorded) {
@@ -349,6 +361,23 @@ describe("video contact sheet", () => {
       }
       await pending;
     }
+  }, 10000);
+
+  it.skipIf(process.platform === "win32")("后代逃逸进程组并持有管道时仍有界失败并关闭管道", async () => {
+    const escaped = join(directory, "escaped-pids.jsonl");
+    await writeFile(escaped, "");
+    const program = `require('node:fs').appendFileSync(${JSON.stringify(escaped)},process.pid+'\\n');process.on('SIGTERM',()=>{});setInterval(()=>{},100);`;
+    const wrapped = await fakeTool("escaped-wrapper", `const cp=require('node:child_process');const child=cp.spawn(process.execPath,['-e',${JSON.stringify(program)}],{stdio:['ignore','inherit','inherit'],detached:true});child.unref();process.exit(0);`);
+    try {
+      await expect(bounded(prepare(movie, { ffmpegPath: wrapped, frameCount: 1, columns: 1, timeoutMs: 2000 }), 3500))
+        .rejects.toMatchObject({ code: "VIDEO_FAILED" });
+    } finally {
+      const pids = (await readFile(escaped, "utf8")).trim().split("\n").filter(Boolean).map(Number);
+      for (const pid of pids) {
+        try { process.kill(pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      }
+    }
   });
 
   it.skipIf(process.platform === "win32").each(["abort", "timeout"])("三个worker就绪后%s会回收全部进程且不派发剩余帧", async mode => {
@@ -363,7 +392,7 @@ describe("video contact sheet", () => {
     const controller = new AbortController();
     const watching = new AbortController();
     const watcher = watch(directory, { signal: watching.signal });
-    const settled = prepare(movie, { ffprobePath, ffmpegPath: slow, timeoutMs: 3000 }, controller.signal).catch(error => error);
+    const settled = prepare(movie, { ffprobePath, ffmpegPath: slow, timeoutMs: mode === "abort" ? 10000 : 3000 }, controller.signal).catch(error => error);
     void settled.then(() => watching.abort());
     let active: Array<{ pid: number; descendant: number; directory: string }> = [];
     try {

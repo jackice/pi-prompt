@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 — 2026-12-29
+
+- Allow a failed or empty per-frame extraction to fall back to the remaining valid video frames, reporting the actual frame count while still failing when no valid frame remains. Keep cancellation, timeout, source-change, budget, tool-missing, and process-cleanup failures global.
+- Bound child pipe closure after process exit so descendants outside the process group cannot keep video preparation pending indefinitely.
+- Clarify media attachment documentation for partial-frame degradation, follow-up/steer blocking, and attachment evidence timing.
+
 ## 0.7.0 — 2026-12-29
 
 - Add a synchronous attachment submission gate in front of native editor submission. Failed, preparing, reserved, non-vision, busy, and follow-up attachment submissions are refused before the host clears the draft, preserving text, cursor, labels, expanded paste, Undo, and attachments.
