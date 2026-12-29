@@ -63,8 +63,8 @@ describe("AttachmentSubmission", () => {
     expect(result).toEqual({ action: "transform", text: "analyze", images: [native, image] });
     expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
     expect(f.store.list()[0]?.status).toBe("reserved");
-    expect(f.input("second draft")).toEqual({ action: "continue" });
-    expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("不支持"), "warning");
+    expect(f.input("second draft")).toEqual({ action: "handled" });
+    expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("待确认"), "warning");
     expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
     await f.persist(content(result));
     await f.submission.reconcile(f.ctx);
@@ -79,11 +79,11 @@ describe("AttachmentSubmission", () => {
     expect(f.store.list()[0]?.status).toBe("ready");
   });
 
-  it("非视觉模型让原文字继续原生提交，不追加扩展二进制并明确告知", async () => {
+  it("非视觉模型拒绝带附件提交并保留原附件，不追加扩展二进制", async () => {
     const f = await fixture();
     Object.assign(f.ctx, { model: { input: ["text"] } });
-    expect(f.input()).toEqual({ action: "continue" });
-    expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("文字继续原生提交"), "warning");
+    expect(f.input()).toEqual({ action: "handled" });
+    expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("图片"), "warning");
     expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
     f.submission.send(f.ctx);
     expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
@@ -91,27 +91,27 @@ describe("AttachmentSubmission", () => {
     expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("图片"), "warning");
   });
 
-  it("预留期间新文字和原生图原样交给宿主，不覆盖新编辑器，不复用附件", async () => {
+  it("预留期间再次交互提交被门禁拒绝，不覆盖新编辑器，不复用附件", async () => {
     const f = await fixture();
     f.input();
     vi.mocked(f.ctx.ui.getEditorText).mockReturnValue("new editor draft");
     const incoming = { type: "input" as const, source: "interactive" as const, text: "second", images: [native] };
-    expect(f.submission.input(incoming, f.ctx)).toEqual({ action: "continue" });
+    expect(f.submission.input(incoming, f.ctx)).toEqual({ action: "handled" });
     expect(incoming).toEqual({ type: "input", source: "interactive", text: "second", images: [native] });
     expect(f.store.list()[0]?.status).toBe("reserved");
     expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
     expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
-    expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("不追加附件"), "warning");
+    expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("待确认"), "warning");
   });
 
-  it("预留期间另一互动提交已有同内容原生图，不能据此确认原批次", async () => {
+  it("预留期间另一同内容交互提交被门禁拒绝，不影响原批次确认", async () => {
     const f = await fixture();
     f.input();
-    expect(f.input("analyze", [{ ...image }])).toEqual({ action: "continue" });
+    expect(f.input("analyze", [{ ...image }])).toEqual({ action: "handled" });
     await f.persist([{ type: "text", text: "analyze" }, image]);
     await f.submission.reconcile(f.ctx);
-    expect(f.submission.status()).toContain("未确认");
-    expect(f.store.list()[0]?.status).toBe("reserved");
+    expect(f.submission.status()).toContain("空闲");
+    expect(f.store.list()).toEqual([]);
   });
 
   it.each(["editor", "busy"])("纯图%s冲突不调用发送且保留原状态", async reason => {

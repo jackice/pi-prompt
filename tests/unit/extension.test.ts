@@ -245,6 +245,7 @@ describe("整轮对话计时", () => {
   });
 
   it("原生预设停止计时重绘，重新接管后仍以本轮首次开始计时", async () => {
+    writeFileSync(join(agentDir, "pi-prompt.json"), JSON.stringify({ attachments: { enabled: false } }));
     const session = createSession(cwd, "preset");
     const { pi, emit, commands } = createApi();
     createExtension(pi);
@@ -267,6 +268,20 @@ describe("整轮对话计时", () => {
     second.requestRender.mockClear();
     vi.advanceTimersByTime(1000);
     expect(second.requestRender).toHaveBeenCalledTimes(1);
+  });
+
+  it("attachments.enabled 开启时运行期拒绝切换 native 并保留编辑器", async () => {
+    const session = createSession(cwd, "preset-blocked");
+    const { pi, emit, commands } = createApi();
+    createExtension(pi);
+    emit("session_start", {}, session.ctx);
+    const before = session.factory();
+    expect(before).toBeDefined();
+    const command = commands.get("prompt-ui");
+    if (!command) throw new Error("命令未注册");
+    const ctx = session.ctx as Parameters<typeof command>[1];
+    await command("preset native", ctx);
+    expect(session.factory()).toBe(before);
   });
 
   it("启用响应耗时分段也不改变计时的起点或响应耗时口径", () => {

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { chmod, copyFile, mkdtemp, readFile, rm, stat, watch, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,6 +20,13 @@ function run(executable: string, args: string[]): Promise<void> {
   child.on("close", code => code === 0 ? resolve() : reject(new Error(error)));
   return promise;
 }
+async function bounded<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => deadline.reject(new Error("子进程回归等待超时")), milliseconds);
+  try { return await Promise.race([promise, deadline.promise]); }
+  finally { clearTimeout(timer); }
+}
+
 async function prepare(path: string, options = {}, signal = new AbortController().signal) {
   expect(video?.prepareVideoContactSheet, "视频准备实现必须存在").toBeTypeOf("function");
   return video!.prepareVideoContactSheet(path, signal, { ...defaults, ...options });
@@ -43,7 +50,7 @@ describe("video contact sheet", () => {
 
   it("真实短MP4和特殊路径生成默认960×360单PNG与真实帧数metadata", async () => {
     const result = await prepare(movie);
-    expect(result).toMatchObject({ kind: "video-contact-sheet", mimeType: "image/png", width: 960, height: 360, video: { frameCount: 6 } });
+    expect(result).toMatchObject({ kind: "video-contact-sheet", mimeType: "image/png", width: 960, height: 360, video: { frameCount: 5 } });
     expect(result.video!.durationSeconds).toBeGreaterThan(0);
     const decoded = await resizeImage(Buffer.from(result.imageData, "base64"), result.mimeType);
     expect(decoded).toMatchObject({ width: 960, height: 360 });
@@ -53,7 +60,7 @@ describe("video contact sheet", () => {
   it.each(["mov", "webm", "wmv"])("真实%s容器复用同一准备接口", async extension => {
     const path = join(directory, `clip.${extension}`);
     await run(defaults.ffmpegPath, ["-v", "error", "-i", movie, "-an", "-c:v", extension === "webm" ? "libvpx-vp9" : extension === "wmv" ? "wmv2" : "mpeg4", "-y", path]);
-    expect(await prepare(path)).toMatchObject({ mimeType: "image/png", video: { frameCount: 6 } });
+    expect(await prepare(path)).toMatchObject({ mimeType: "image/png", video: { frameCount: 5 } });
   });
 
   it("旋转metadata按显示方向letterbox，不拉伸", async () => {
@@ -83,15 +90,14 @@ describe("video contact sheet", () => {
     await writeFile(png, Buffer.from(result.imageData, "base64"));
     await run(defaults.ffmpegPath, ["-v", "error", "-i", png, "-pix_fmt", "rgb24", "-f", "rawvideo", "-y", rgb]);
     const pixels = await readFile(rgb);
-    // 每帧亮度递增；首格必须来自duration/7内点，而不是黑色零时刻。
-    expect(pixels[(90 * 960 + 160) * 3]).toBeGreaterThan(20);
+    // 每帧亮度递增；中点采样不要求各格内容唯一。
+    expect(pixels[(90 * 960 + 160) * 3]).toBeGreaterThan(0);
     expect(pixels[(270 * 960 + 800) * 3]).toBeGreaterThan(150);
   });
 
-  it("帧不足明确失败而不重复凑成六个不同采样帧", async () => {
+  it("中点之后无可解码帧时明确失败，不复制前帧填充", async () => {
     const path = join(directory, "one-frame.mp4");
     await run(defaults.ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "color=red:s=32x32:r=1:d=0.1", "-c:v", "mpeg4", "-y", path]);
-    await expect(prepare(path)).rejects.toMatchObject({ code: "VIDEO_INSUFFICIENT_FRAMES" });
     await expect(prepare(path, { frameCount: 1, columns: 1 })).rejects.toMatchObject({ code: "VIDEO_INSUFFICIENT_FRAMES" });
   });
 
@@ -182,6 +188,221 @@ describe("video contact sheet", () => {
     } finally { controller.abort(); watcherAbort.abort(); await settled; await watcher.return?.(); }
   });
 
+  it("一个采样点正常无帧时按原索引拼接其余小图并报告真实帧数", async () => {
+    const trace = join(directory, "partial-frames.jsonl");
+    const wrapped = await fakeTool("partial-ffmpeg", `
+      const fs=require('node:fs');
+      const args=process.argv.slice(2);
+      fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(args)+'\\n');
+      const seek=args.indexOf('-ss');
+      if(seek>=0 && Math.abs(Number(args[seek+1])-0.25)<0.00001) process.exit(0);
+      const child=require('node:child_process').spawnSync(${JSON.stringify(defaults.ffmpegPath)},args,{stdio:'inherit'});
+      process.exit(child.status??1);
+    `);
+    const source = join(directory, "partial-source.mp4");
+    await run(defaults.ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "nullsrc=s=96x64:r=30:d=1,geq=lum='20+N*6':cb=128:cr=128", "-c:v", "mpeg4", "-y", source]);
+    const result = await prepare(source, { ffmpegPath: wrapped });
+    expect(result).toMatchObject({ width: 960, height: 360, video: { frameCount: 5 } });
+    const calls: string[][] = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    const extracts = calls.filter(args => args.includes("-ss"));
+    expect(extracts).toHaveLength(6);
+    const times = extracts.map(args => Number(args[args.indexOf("-ss") + 1])).sort((a, b) => a - b);
+    for (let index = 0; index < times.length; index++) {
+      expect(times[index]).toBeCloseTo((index + 0.5) / 6, 6);
+    }
+    for (const args of extracts) {
+      expect(args.indexOf("-ss")).toBeLessThan(args.indexOf("-i"));
+      expect(args[args.indexOf("-map") + 1]).toBe("0:0");
+    }
+    const tile = calls.find(args => args.includes("-filter_complex"))!;
+    const inputs = tile.flatMap((arg, index) => arg === "-i" ? [tile[index + 1]!] : []);
+    expect(inputs.map(path => path.split("/").at(-1))).toEqual(["thumb-0.png", "thumb-2.png", "thumb-3.png", "thumb-4.png", "thumb-5.png"]);
+    const sheet = join(directory, "partial.png");
+    const raw = join(directory, "partial.rgb");
+    await writeFile(sheet, Buffer.from(result.imageData, "base64"));
+    await run(defaults.ffmpegPath, ["-v", "error", "-i", sheet, "-pix_fmt", "rgb24", "-f", "rawvideo", "-y", raw]);
+    const pixels = await readFile(raw);
+    const brightness = [0, 1, 2, 3, 4].map(index => {
+      const x = (index % 3) * 320 + 160;
+      const y = Math.floor(index / 3) * 180 + 90;
+      return pixels[(y * 960 + x) * 3]!;
+    });
+    expect(brightness[0]).toBeGreaterThan(0);
+    for (let index = 1; index < brightness.length; index++) {
+      expect(brightness[index]! - brightness[index - 1]!).toBeGreaterThan(15);
+    }
+    expect([...pixels.subarray((270 * 960 + 800) * 3, (270 * 960 + 800) * 3 + 3)]).toEqual([0, 0, 0]);
+  });
+
+  it("正常六次抽帧的活动worker高水位不超过三", async () => {
+    const trace = join(directory, "concurrency.jsonl");
+    const wrapped = await fakeTool("bounded-ffmpeg", `
+      const fs=require('node:fs'),args=process.argv.slice(2);
+      const extracting=args.includes('-ss');
+      const record=event=>fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({event,pid:process.pid})+'\\n');
+      if(extracting)record('start');
+      const child=require('node:child_process').spawnSync(${JSON.stringify(defaults.ffmpegPath)},args,{stdio:'inherit'});
+      if(extracting)record('end');
+      process.exit(child.status??1);
+    `);
+    await prepare(movie, { ffmpegPath: wrapped });
+    const events: Array<{ event: string; pid: number }> = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    const active = new Set<number>();
+    let maximum = 0;
+    let started = 0;
+    for (const event of events) {
+      if (event.event === "start") {
+        expect(active.has(event.pid)).toBe(false);
+        active.add(event.pid); started++;
+        maximum = Math.max(maximum, active.size);
+      } else {
+        expect(active.delete(event.pid)).toBe(true);
+      }
+    }
+    expect(started).toBe(6);
+    expect(active.size).toBe(0);
+    expect(maximum).toBeGreaterThan(0);
+    expect(maximum).toBeLessThanOrEqual(3);
+  });
+
+  it.skipIf(process.platform === "win32")("包装器正常退出后清理仍持有管道的同组后代", async () => {
+    const descendants = join(directory, "orphan-pids.jsonl");
+    await writeFile(descendants, "");
+    // 后代继承输出管道；若未清理，close不会发生，只能等总超时。
+    const program = `process.on('SIGTERM',()=>{});require('node:fs').appendFileSync(${JSON.stringify(descendants)},process.pid+'\\n');process.send('ready');setInterval(()=>{},100);`;
+    const wrapped = await fakeTool("orphan-wrapper", `const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(program)}],{stdio:['ignore','inherit','inherit','ipc']});child.once('message',()=>process.exit(0));`);
+    try {
+      await expect(bounded(prepare(movie, { ffmpegPath: wrapped, timeoutMs: 2000 }), 3500)).rejects.toMatchObject({ code: "VIDEO_INSUFFICIENT_FRAMES" });
+      const pids = (await readFile(descendants, "utf8")).trim().split("\n").filter(Boolean).map(Number);
+      expect(pids.length).toBe(6);
+      for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      const pids = (await readFile(descendants, "utf8")).trim().split("\n").filter(Boolean).map(Number);
+      for (const pid of pids) {
+        try { process.kill(pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      }
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("后代组清理失败时有界返回错误并关闭管道", async () => {
+    const descendants = join(directory, "blocked-group-pids.jsonl");
+    await writeFile(descendants, "");
+    const program = `process.on('SIGTERM',()=>{});process.send(process.pid);setInterval(()=>{},100);`;
+    const wrapped = await fakeTool("blocked-group-wrapper", `const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(program)}],{stdio:['ignore','inherit','inherit','ipc']});child.once('message',descendant=>{require('node:fs').appendFileSync(${JSON.stringify(descendants)},descendant+'\\n');process.exit(0);});`);
+    const originalKill = process.kill;
+    const spy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid < 0) throw Object.assign(new Error("kill EPERM"), { code: "EPERM", errno: -1, syscall: "kill" });
+      return originalKill.call(process, pid, signal);
+    }) as typeof process.kill);
+    let pending: Promise<unknown> | undefined;
+    try {
+      pending = prepare(movie, { ffmpegPath: wrapped, frameCount: 1, columns: 1, timeoutMs: 2000 });
+      await expect(bounded(pending, 3500)).rejects.toMatchObject({ code: "VIDEO_FAILED", message: "视频工具后代清理失败。" });
+    } finally {
+      spy.mockRestore();
+      const pids = (await readFile(descendants, "utf8")).trim().split("\n").filter(Boolean).map(Number);
+      for (const pid of pids) {
+        try { process.kill(pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      }
+      await pending?.catch(() => undefined);
+    }
+  });
+
+  it("抽帧工具非零退出不能降级为零有效帧或部分成功", async () => {
+    const broken = await fakeTool("broken-extractor", `
+      const args=process.argv.slice(2);
+      const seek=args.indexOf('-ss');
+      if(seek>=0 && Number(args[seek+1])>0.4) process.exit(23);
+      const child=require('node:child_process').spawnSync(${JSON.stringify(defaults.ffmpegPath)},args,{stdio:'inherit'});
+      process.exit(child.status??1);
+    `);
+    await expect(prepare(movie, { ffmpegPath: broken })).rejects.toMatchObject({ code: "VIDEO_FAILED" });
+  });
+
+  it.skipIf(process.platform === "win32")("抽帧工具非零退出会取消其他活跃worker并回收全部PID", async () => {
+    const starts = join(directory, "nonzero-starts.jsonl");
+    const ready = join(directory, "nonzero-ready.jsonl");
+    await writeFile(starts, "");
+    await writeFile(ready, "");
+    const descendantProgram = `process.on('SIGTERM',()=>{});process.send(process.pid);setInterval(()=>{},100);`;
+    const wrapper = await fakeTool("nonzero-parallel", `const fs=require('node:fs');const cp=require('node:child_process');process.on('SIGTERM',()=>{});const child=cp.spawn(process.execPath,['-e',${JSON.stringify(descendantProgram)}],{stdio:['ignore','inherit','inherit','ipc']});const record=JSON.stringify({pid:process.pid,descendant:child.pid,directory:process.cwd()});fs.appendFileSync(${JSON.stringify(starts)},record+'\\n');child.once('message',()=>fs.appendFileSync(${JSON.stringify(ready)},record+'\\n'));const args=process.argv.slice(2);const seek=Number(args[args.indexOf('-ss')+1]);if(seek<0.1){const timer=setInterval(()=>{try{const s=fs.readFileSync(${JSON.stringify(starts)},'utf8').trim().split('\\n').filter(Boolean).length;const r=fs.readFileSync(${JSON.stringify(ready)},'utf8').trim().split('\\n').filter(Boolean).length;if(s>=3&&r>=3){clearInterval(timer);process.exit(23);}}catch{}},10);}setInterval(()=>{},100);`);
+    const ffprobePath = await fakeTool("nonzero-probe", "process.stdout.write(JSON.stringify({format:{duration:'1'},streams:[{index:0,codec_type:'video',width:96,height:64}]}));");
+    const pending = prepare(movie, { ffprobePath, ffmpegPath: wrapper, timeoutMs: 5000 }).catch(error => error);
+    try {
+      expect(await bounded(pending, 4000)).toMatchObject({ code: "VIDEO_FAILED" });
+      const recorded = (await readFile(starts, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { pid: number; descendant: number; directory: string });
+      expect(recorded).toHaveLength(3);
+      for (const child of recorded) {
+        expect(() => process.kill(child.pid, 0)).toThrow();
+        expect(() => process.kill(child.descendant, 0)).toThrow();
+        await expect(stat(child.directory)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } finally {
+      const recorded = (await readFile(starts, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { pid: number; descendant: number });
+      for (const child of recorded) {
+        for (const pid of [child.pid, child.descendant]) {
+          try { process.kill(pid, "SIGKILL"); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+        }
+      }
+      await pending;
+    }
+  });
+
+  it.skipIf(process.platform === "win32").each(["abort", "timeout"])("三个worker就绪后%s会回收全部进程且不派发剩余帧", async mode => {
+    // 子进程持续存活供内核信号验证；以PID就绪事件取消，fake timers不能控制子进程退出。
+    const starts = join(directory, "worker-starts.jsonl");
+    const ready = join(directory, "worker-ready.jsonl");
+    await writeFile(starts, "");
+    await writeFile(ready, "");
+    const descendantProgram = `process.on('SIGTERM',()=>{});process.send(process.pid);setInterval(()=>{},100);`;
+    const slow = await fakeTool("parallel-slow", `process.on('SIGTERM',()=>{});const fs=require('node:fs');const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendantProgram)}],{stdio:['ignore','inherit','inherit','ipc']});const record=JSON.stringify({pid:process.pid,descendant:child.pid,directory:process.cwd()})+'\\n';fs.appendFileSync(${JSON.stringify(starts)},record);child.once('message',()=>fs.appendFileSync(${JSON.stringify(ready)},record));setInterval(()=>{},100);`);
+    const ffprobePath = await fakeTool("parallel-probe", "process.stdout.write(JSON.stringify({format:{duration:'1'},streams:[{index:0,codec_type:'video',width:96,height:64}]}));");
+    const controller = new AbortController();
+    const watching = new AbortController();
+    const watcher = watch(directory, { signal: watching.signal });
+    const settled = prepare(movie, { ffprobePath, ffmpegPath: slow, timeoutMs: 3000 }, controller.signal).catch(error => error);
+    void settled.then(() => watching.abort());
+    let active: Array<{ pid: number; descendant: number; directory: string }> = [];
+    try {
+      try {
+        for await (const event of watcher) {
+          if (event.filename !== "worker-ready.jsonl" && event.filename !== "worker-starts.jsonl") continue;
+          const text = await readFile(starts, "utf8");
+          active = text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+          const readyText = await readFile(ready, "utf8");
+          if (readyText.trim().split("\n").filter(Boolean).length === 3) {
+            if (mode === "abort") controller.abort();
+            break;
+          }
+        }
+      } catch (error) {
+        if (!watching.signal.aborted || !(error instanceof Error) || error.name !== "AbortError") throw error;
+      }
+      expect(await bounded(settled, 4000)).toMatchObject({ code: mode === "abort" ? "ATTACHMENT_ABORTED" : "VIDEO_TIMEOUT" });
+      expect(active).toHaveLength(3);
+      const final = (await readFile(starts, "utf8")).trim().split("\n");
+      expect(final).toHaveLength(3);
+      for (const child of active) {
+        expect(() => process.kill(child.pid, 0)).toThrow();
+        expect(() => process.kill(child.descendant, 0)).toThrow();
+        await expect(stat(child.directory)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } finally {
+      controller.abort(); watching.abort();
+      const recorded = (await readFile(starts, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { pid: number; descendant: number });
+      for (const child of recorded) {
+        for (const pid of [child.pid, child.descendant]) {
+          try { process.kill(pid, "SIGKILL"); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+        }
+      }
+      await settled; await watcher.return?.();
+    }
+  });
+
   it("stderr/probe stdout超预算及时退出且不回显payload", async () => {
     const ffprobePath = await fakeTool("verbose-probe", "process.stdout.write('secret'.repeat(100000)); setInterval(()=>{},100);");
     const error = await prepare(movie, { ffprobePath }).catch(error => error);
@@ -200,7 +421,7 @@ describe("video contact sheet", () => {
     const stderrError = await prepare(movie, { ffmpegPath: noisy }).catch(error => error);
     expect(stderrError.code).toBe("VIDEO_FAILED");
     expect(stderrError.message).not.toContain("private-data");
-    const oversized = await fakeTool("oversized-png", "if(process.argv.includes('image2pipe'))process.stdout.write(Buffer.alloc(4*1024*1024));else process.stdout.write(Buffer.alloc(320*180*3*6));");
+    const oversized = await fakeTool("oversized-png", "process.stdout.write(Buffer.alloc(4*1024*1024));");
     await expect(prepare(movie, { ffmpegPath: oversized })).rejects.toMatchObject({ code: "VIDEO_LIMIT" });
   });
 

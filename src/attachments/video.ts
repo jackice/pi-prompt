@@ -80,10 +80,11 @@ async function executablePath(path: string): Promise<string> {
 }
 
 /** 双管道均限制字节预算；取消必须等待真实子进程close后才拒绝。 */
-async function runTool(executable: string, args: string[], signal: AbortSignal, maxOutputBytes: number, failureCode: string, cwd?: string): Promise<Buffer> {
+async function runTool(executable: string, args: string[], signal: AbortSignal, maxOutputBytes: number, failureCode: string, cwd?: string, exitCode = failureCode): Promise<Buffer> {
   checkAbort(signal);
   const { promise, resolve: complete, reject } = Promise.withResolvers<Buffer>();
-  const child = spawn(executable, args, { stdio: ["ignore", "pipe", "pipe"], shell: false, windowsHide: true, cwd });
+  const grouped = process.platform !== "win32";
+  const child = spawn(executable, args, { stdio: ["ignore", "pipe", "pipe"], shell: false, windowsHide: true, detached: grouped, cwd });
   const output = Buffer.allocUnsafe(maxOutputBytes);
   let outputBytes = 0;
   let stderrBytes = 0;
@@ -110,8 +111,22 @@ async function runTool(executable: string, args: string[], signal: AbortSignal, 
   });
   child.stderr.on("data", (chunk: Buffer) => {
     stderrBytes += chunk.length;
-    if (stderrBytes > MAX_STDERR_BYTES) terminate(new VideoError(failureCode, "视频工具诊断输出超过安全限制。"));
+    if (stderrBytes > MAX_STDERR_BYTES) terminate(new VideoError("VIDEO_FAILED", "视频工具诊断输出超过安全限制。"));
     // stderr可能含源路径或内容，始终丢弃，不存入错误或日志。
+  });
+  child.once("exit", () => {
+    clearTimeout(killTimer);
+    // exit后组长已回收，避免向尚未派发exit的僵尸组长发送组信号。
+    if (grouped && child.pid !== undefined) {
+      try { process.kill(-child.pid, "SIGKILL"); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+          failure ??= new VideoError("VIDEO_FAILED", "视频工具后代清理失败。");
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }
+      }
+    }
   });
   child.on("error", () => {
     failure ??= new VideoError("VIDEO_TOOL_MISSING", "无法启动ffmpeg或ffprobe。");
@@ -120,7 +135,7 @@ async function runTool(executable: string, args: string[], signal: AbortSignal, 
     clearTimeout(killTimer);
     signal.removeEventListener("abort", abort);
     if (failure) reject(failure);
-    else if (code !== 0) reject(new VideoError(failureCode, "视频内容损坏、格式不受支持或工具处理失败。"));
+    else if (code !== 0) reject(new VideoError(exitCode, "视频内容损坏、格式不受支持或工具处理失败。"));
     else complete(output.subarray(0, outputBytes));
   });
   return promise;
@@ -226,22 +241,49 @@ export async function prepareVideoContactSheet(path: string, signal: AbortSignal
     await chmod(directory, 0o700);
     checkAbort(workSignal);
     const { cellWidth: width, cellHeight: height, frameCount, columns } = options;
-    // selected_n递增且每个解码帧最多被选择一次；VFR/短视频不足就失败，不fps复制补帧。
-    const select = `select='gte(t-start_t,(selected_n+1)*${duration / (frameCount + 1)})'`;
-    // dar包含SAR和自动旋转后的方向。至少1像素，极端比例也不产生零尺寸。
+    // 中点seek与小图concat/tile参考OMP固定提交，版权与本地差异见THIRD_PARTY_NOTICES。
     const scale = `scale=w='max(1,trunc(if(gt(dar,${width}/${height}),${width},${height}*dar)))':h='max(1,trunc(if(gt(dar,${width}/${height}),${width}/dar,${height})))':flags=bilinear`;
-    const filter = `${select},${scale},setsar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`;
-    const rawFrameBytes = width * height * 3;
-    await checkSource();
-    const raw = await runTool(ffmpeg, ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1", ...inputLimits, "-i", source, "-map", `0:${stream}`, "-an", "-sn", "-dn", "-vf", filter, "-frames:v", String(frameCount), "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo", "-threads", "1", "pipe:1"], workSignal, rawFrameBytes * frameCount, "VIDEO_FAILED", directory);
-    await checkSource();
-    if (raw.length !== rawFrameBytes * frameCount) {
-      throw new VideoError("VIDEO_INSUFFICIENT_FRAMES", "视频有效采样帧不足；不会复制帧填充拼图，请减少采样帧数。");
-    }
-    const framesPath = join(directory, "frames.rgb");
-    await writeFile(framesPath, raw, { mode: 0o600, signal: workSignal });
+    const filter = `${scale},setsar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`;
+    const thumbnails: Array<string | undefined> = new Array(frameCount);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < frameCount) {
+        checkAbort(workSignal);
+        const index = nextIndex++;
+        try {
+          await checkSource();
+          const bytes = await runTool(ffmpeg, ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1", ...inputLimits,
+            "-ss", String(duration * (index + 0.5) / frameCount), "-i", source, "-map", `0:${stream}`,
+            "-an", "-sn", "-dn", "-vf", filter, "-frames:v", "1", "-fps_mode", "passthrough", "-c:v", "png", "-threads", "1",
+            "-f", "image2pipe", "pipe:1"], workSignal, MAX_PNG_BYTES, "VIDEO_LIMIT", directory, "VIDEO_FAILED");
+          await checkSource();
+          if (bytes.length === 0) continue;
+          if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
+              bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height) {
+            throw new VideoError("VIDEO_FAILED", "视频缩略图格式或尺寸无效。");
+          }
+          const thumbnail = join(directory!, `thumb-${index}.png`);
+          await writeFile(thumbnail, bytes, { mode: 0o600, signal: workSignal });
+          thumbnails[index] = thumbnail;
+        } catch (error) {
+          checkAbort(workSignal);
+          controller.abort(error instanceof VideoError ? error : new VideoError("VIDEO_FAILED", "视频缩略图准备失败。"));
+          throw error;
+        }
+      }
+    };
+    const workers = await Promise.allSettled(Array.from({ length: Math.min(3, frameCount) }, worker));
     checkAbort(workSignal);
-    const png = await runTool(ffmpeg, ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1", "-protocol_whitelist", "file", "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", `${width}x${height}`, "-framerate", "1", "-i", framesPath, "-vf", `tile=${columns}x${geometry.rows}:nb_frames=${frameCount}:color=black`, "-frames:v", "1", "-c:v", "png", "-threads", "1", "-f", "image2pipe", "pipe:1"], workSignal, MAX_PNG_BYTES, "VIDEO_LIMIT", directory);
+    const failed = workers.find(result => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
+    const available = thumbnails.filter((thumbnail): thumbnail is string => thumbnail !== undefined);
+    if (!available.length) throw new VideoError("VIDEO_INSUFFICIENT_FRAMES", "视频未能提取任何有效采样帧。");
+    await checkSource();
+    const inputs = available.flatMap(thumbnail => ["-threads", "1", "-protocol_whitelist", "file", "-i", thumbnail]);
+    const concat = available.map((_, index) => `[${index}:v]`).join("");
+    const png = await runTool(ffmpeg, ["-nostdin", "-v", "error", "-filter_complex_threads", "1", ...inputs,
+      "-filter_complex", `${concat}concat=n=${available.length}:v=1:a=0,tile=${columns}x${geometry.rows}:nb_frames=${available.length}:color=black`,
+      "-frames:v", "1", "-c:v", "png", "-threads", "1", "-f", "image2pipe", "pipe:1"], workSignal, MAX_PNG_BYTES, "VIDEO_LIMIT", directory);
     const outputPath = join(directory, "contact.png");
     await writeFile(outputPath, png, { mode: 0o600, signal: workSignal });
     checkAbort(workSignal);
@@ -251,7 +293,7 @@ export async function prepareVideoContactSheet(path: string, signal: AbortSignal
       throw new VideoError("VIDEO_LIMIT", "视频拼图无法在模型预算内保持PNG和原定尺寸。");
     }
     await checkSource();
-    return { ...prepared, kind: "video-contact-sheet", video: { durationSeconds: duration, frameCount } };
+    return { ...prepared, kind: "video-contact-sheet", video: { durationSeconds: duration, frameCount: available.length } };
   } catch (error) {
     checkAbort(workSignal);
     if (error instanceof VideoError) throw error;

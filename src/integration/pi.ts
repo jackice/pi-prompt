@@ -134,7 +134,13 @@ export class PromptExtension {
       if (runtime && sameSession(ctx, runtime.ctx)) return runtime.attachmentSubmission?.input(event, ctx);
     });
     this.pi.on("before_agent_start", (event, ctx) => this.preparePredictionInput(event, ctx));
-    this.pi.on("message_start", (event, ctx) => this.observePredictionMessage(event.message, ctx));
+    this.pi.on("message_start", (event, ctx) => {
+      if (event.message.role === "assistant") {
+        const runtime = this.runtime;
+        if (runtime && sameSession(ctx, runtime.ctx)) runtime.attachmentSubmission?.onAssistantMessageStart(ctx);
+      }
+      this.observePredictionMessage(event.message, ctx);
+    });
     this.pi.on("turn_end", (event, ctx) => {
       const runtime = this.runtime;
       if (!runtime?.predictionMessages || !sameSession(ctx, runtime.ctx)) return;
@@ -340,7 +346,16 @@ export class PromptExtension {
       if (editorAvailable) this.installEmptyFooter(runtime);
       else if (this.config.shape === "native") this.warnEditorConflict(ctx);
     }
-    if (runtime.config.attachments.enabled) {
+    const attachmentsReady = runtime.config.attachments.enabled && runtime.config.shape !== "native" && editorAvailable;
+    if (runtime.config.attachments.enabled && !attachmentsReady) {
+      ctx.ui.notify(
+        runtime.config.shape === "native"
+          ? "pi-prompt: shape=native 无法接入安全提交预检，附件工作流已停用；请关闭 attachments.enabled 或修改配置后以 band/borderless 预设重启。"
+          : "pi-prompt: 编辑器未能安装，无法接入安全提交预检，附件工作流已停用。",
+        "warning",
+      );
+    }
+    if (attachmentsReady) {
       const store = new AttachmentStore({
         maxCount: runtime.config.attachments.maxCount,
         prepare: (path, signal) => isVideoPath(path)
@@ -354,6 +369,13 @@ export class PromptExtension {
         });
       runtime.attachments = new AttachmentCommands(store, ctx,
         () => { runtime.editor?.syncAttachments(); runtime.scheduler.requestThrottled(); }, tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
+      if (typeof ctx.ui.onTerminalInput === "function") {
+        ctx.ui.onTerminalInput(data => {
+          const editor = runtime.editor;
+          if (!editor || this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return undefined;
+          return editor.preflightTerminalInput(data);
+        });
+      }
     }
     this.startPrediction(runtime);
     if (usesGit(this.config)) this.startGit(runtime);
@@ -418,6 +440,7 @@ export class PromptExtension {
           },
           submitAttachments: () => runtime.attachmentSubmission?.sendInline(ctx) ?? false,
           attachmentWarning: (message: string) => ctx.ui.notify(message, "warning"),
+          attachmentGate: input => runtime.attachmentSubmission?.checkGate(ctx, input) ?? { allow: true, mode: "native" },
           importMedia: (paths: readonly string[]) => {
           if (this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return false;
           if (!runtime.config.attachments.video.enabled && paths.some(isVideoPath)) {
@@ -839,13 +862,17 @@ export class PromptExtension {
   }
 
   private applyPreset(target: string | undefined, ctx: ExtensionCommandContext): void {
-    this.retirePrediction(ctx);
     const shape = target === "band" || target === "native" || target === "borderless" ? target : undefined;
     if (!shape) {
       ctx.ui.notify("用法: /prompt-ui preset band|native|borderless", "warning");
       return;
     }
     const runtime = this.runtime;
+    if (runtime?.config.attachments.enabled && shape !== this.config.shape && (shape === "native" || this.config.shape === "native")) {
+      ctx.ui.notify("pi-prompt: attachments.enabled 开启时无法在运行期切换 native 预设；请先关闭附件配置，或修改配置后重启。", "warning");
+      return;
+    }
+    this.retirePrediction(ctx);
 
     if (shape === "native") {
       const current = ctx.ui.getEditorComponent();

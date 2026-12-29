@@ -1,6 +1,6 @@
 {
   "name": "@jackice/pi-prompt",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "OMP-style activity and status above Pi's native input, with no fixed blank row below.",
   "type": "module",
   "license": "MIT",
@@ -21,6 +21,7 @@
     "src",
     "README.md",
     "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES",
     "docs",
     "!docs/evidence/**"
   ],

@@ -50,7 +50,7 @@ const PREPARATION_MESSAGES: Readonly<Record<string, string>> = {
   VIDEO_DISABLED: "视频功能未启用，请显式开启attachments.video.enabled。",
   VIDEO_TOOL_MISSING: "视频工具不可用，请检查FFmpeg和ffprobe。",
   VIDEO_INVALID: "视频无有效视频流或时长，或内容损坏。",
-  VIDEO_INSUFFICIENT_FRAMES: "视频可用帧不足，无法生成指定帧数的拼图。",
+  VIDEO_INSUFFICIENT_FRAMES: "视频未能提取任何有效采样帧。",
   VIDEO_LIMIT: "视频大小、时长或尺寸超出安全限制。",
   VIDEO_TIMEOUT: "视频准备超时，请检查文件或调整超时。",
   VIDEO_FAILED: "视频拼图准备失败，请检查文件后重试。",

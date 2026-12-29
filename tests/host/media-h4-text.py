@@ -51,7 +51,9 @@ def summarize(content):
 
 
 class Host(h1.Host):
-    def __init__(self, pi, work, enabled=True, show_images=False, no_auth=False):
+    def __init__(self, pi, work, enabled=True, show_images=False, no_auth=False, extra_extensions=(), extra_env=None,
+                 video_config=None, keybindings=None, skip_barrier=False, pre_extensions=(), sources_entry=None,
+                 sources_before=False, session_file=None, prompt_entry=None):
         self.work = work
         work.mkdir()
         self.trace, self.raw = work / 'events.jsonl', work / 'terminal.bin'
@@ -65,7 +67,14 @@ class Host(h1.Host):
         agent.mkdir()
         (agent / 'settings.json').write_text(json.dumps({'radiusIntroShown': True, 'theme': 'dark',
             'terminal': {'images': 'auto', 'showImages': show_images}}))
-        (agent / 'pi-prompt.json').write_text(json.dumps({'attachments': {'enabled': enabled},
+        if keybindings:
+            (agent / 'keybindings.json').write_text(json.dumps(keybindings))
+        if sources_entry:
+            (agent / 'pi-sources.json').write_text(json.dumps({}))
+        attachments_config = {'enabled': enabled}
+        if video_config:
+            attachments_config['video'] = video_config
+        (agent / 'pi-prompt.json').write_text(json.dumps({'attachments': attachments_config,
             'sessionTitle': {'autoName': False}, 'composerPredictions': {'enabled': False}, 'git': {'enabled': False}}))
         self.env = dict(PATH=os.environ['PATH'], HOME=str(work), TERM='xterm-256color',
             PI_CODING_AGENT_DIR=str(agent), PI_TELEMETRY='0', PI_HYPERLINKS='0', MEDIA_H4_LOG=str(self.trace),
@@ -73,12 +82,22 @@ class Host(h1.Host):
             MEDIA_H4_NATIVE=base64.b64encode(self.native).decode())
         if no_auth:
             self.env['MEDIA_H4_NO_AUTH'] = '1'
+        if extra_env:
+            self.env.update(extra_env)
         # 实际独立前置模块，然后生产入口，然后独立后置模块。均由官方加载器加载。
         before = work / 'before.ts'
         before.write_text('export { before as default } from ' + json.dumps(str(FIXTURE)) + ';\n')
+        source_args = ['-e', str(sources_entry)] if sources_entry else []
+        entry_args = ['-e', str(prompt_entry or ENTRY)]
+        session_args = ['--session', str(session_file)] if session_file else ['--session-dir', str(self.sessions)]
         command = [pi, '--offline', '--no-approve', '--no-mcp', '-nc', '-ne', '--no-skills',
-            '--no-prompt-templates', '--no-tools', '--session-dir', str(self.sessions), '-e', str(before),
-            '-e', str(ENTRY), '-e', str(FIXTURE), '--provider', 'media-h4-fixture', '--model', 'local']
+            '--no-prompt-templates', '--no-tools', *session_args, '-e', str(before),
+            *[argument for extension in pre_extensions for argument in ('-e', str(extension))],
+            *(source_args if sources_before else []),
+            *entry_args, '-e', str(FIXTURE),
+            *[argument for extension in extra_extensions for argument in ('-e', str(extension))],
+            *([] if sources_before else source_args),
+            '--provider', 'media-h4-fixture', '--model', 'local']
         self.tmux('new-session', '-d', '-x', '150', '-y', '42', '/bin/sh', '-c',
             'read -r start; exec "$@"', 'media-h4', *command)
         self.tmux('pipe-pane', '-t', '0:0.0', 'cat > ' + shlex.quote(str(self.raw)))
@@ -86,7 +105,8 @@ class Host(h1.Host):
         try:
             self.wait_event('ready')
             self.screen_until(lambda text: 'H4 本地验收' in text or 'local' in text, '原生编辑器初始化')
-            self.barrier()
+            if not skip_barrier:
+                self.barrier()
         except Exception:
             self.close()
             raise

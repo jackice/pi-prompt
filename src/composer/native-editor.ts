@@ -6,6 +6,7 @@ import { displayWidth } from "@jackice/pi-ui";
 
 import { matchPredictionDraft } from "../prediction/draft.ts";
 import { MediaPasteParser, parseMediaPaths } from "../attachments/paste.ts";
+import type { AttachmentGateDecision, AttachmentGateMode } from "../attachments/gate.ts";
 
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 import { AttachmentMarkers, type AttachmentRange } from "./attachment-markers.ts";
@@ -23,6 +24,11 @@ export interface BandEditorSource {
   };
   submitAttachments?: () => boolean;
   attachmentWarning?: (message: string) => void;
+  attachmentGate?: (input: {
+    mode: AttachmentGateMode;
+    hasText: boolean;
+    hasMarkers: boolean;
+  }) => AttachmentGateDecision;
 }
 
 interface CaptureState {
@@ -253,6 +259,71 @@ export class BandEditor extends CustomEditor {
       hasSelection: false, // Pi 公开编辑器没有原生草稿选区 API。
       autocompleteOpen: this.isShowingAutocomplete(),
     });
+  }
+
+  private classifySubmitIntent(data: string): "submit" | "followUp" | undefined {
+    if (this.nativeKeys.matches(data, "app.message.followUp")) return "followUp";
+    if (this.disableSubmit) return undefined;
+    const submitKeys = this.nativeKeys.getKeys("tui.input.submit");
+    const newLine = this.nativeKeys.matches(data, "tui.input.newLine") ||
+      (data.charCodeAt(0) === 10 && data.length > 1) ||
+      data === "\x1b\r" ||
+      data === "\x1b[13;2~" ||
+      (data.length > 1 && data.includes("\x1b") && data.includes("\r")) ||
+      (data === "\n" && data.length === 1);
+    const cursor = this.getCursor();
+    const line = this.getText().split("\n")[cursor.line] ?? "";
+    const backslash = cursor.col > 0 && line[cursor.col - 1] === "\\";
+    if (newLine) {
+      const hasShiftEnter = submitKeys.includes("shift+enter") || submitKeys.includes("shift+return");
+      return matchesKey(data, "enter") && hasShiftEnter && backslash ? "submit" : undefined;
+    }
+    if (this.nativeKeys.matches(data, "tui.input.submit")) {
+      return backslash ? undefined : "submit";
+    }
+    return undefined;
+  }
+
+  /** 宿主清空正文前由公开 onTerminalInput 调用；只在可证明拒绝时消费，允许输入交还宿主。 */
+  preflightTerminalInput(data: string): { consume: true } | undefined {
+    if (isKeyRelease(data)) return undefined;
+    if (!this.source.attachmentDraft || !this.source.attachmentGate) return undefined;
+    if (this.focused === false) return undefined;
+    if (this.onExtensionShortcut?.(data)) return { consume: true };
+    const intent = this.classifySubmitIntent(data);
+    if (intent === undefined) return undefined;
+    if (this.mediaPaste.pending || this.attachmentPaste || data.includes("\x1b[200~") || data.includes("\x1b[201~")) {
+      return undefined;
+    }
+    let expanded: string;
+    let text: string;
+    try {
+      expanded = this.getExpandedText();
+      text = this.attachmentText();
+    } catch (error) {
+      if (!(error instanceof AttachmentMappingError)) throw error;
+      this.source.attachmentWarning?.(error.message);
+      this.tui.requestRender();
+      return { consume: true };
+    }
+    const trimmed = expanded.trimStart();
+    if (trimmed.startsWith("/") || trimmed.startsWith("!")) return undefined;
+    if (this.isShowingAutocomplete()) {
+      const result = this.confirmAutocomplete();
+      if (result === "applied") {
+        this.tui.requestRender();
+        return { consume: true };
+      }
+      if (result === "submit") return undefined;
+    }
+    const hasMarkers = this.markers.ranges.length > 0;
+    const hasText = text.trim().length > 0;
+    const mode: AttachmentGateMode = intent === "followUp" ? "followUp" : (!hasText && hasMarkers ? "inline" : "text");
+    const decision = this.source.attachmentGate({ mode, hasText, hasMarkers });
+    if (decision.allow) return undefined;
+    this.source.attachmentWarning?.(decision.message);
+    this.tui.requestRender();
+    return { consume: true };
   }
 
   override handleInput(data: string): void {

@@ -49,11 +49,19 @@ export function before(pi: ExtensionAPI): void {
 
 export default function after(pi: ExtensionAPI): void {
   let editorConflict = false;
+  if (process.env.MEDIA_H2_SHORTCUT === "1") {
+    pi.registerShortcut("f2", {
+      description: "H2 shortcut probe",
+      handler: async ctx => {
+        log("shortcut_fired", { editor: ctx.ui.getEditorText() });
+      },
+    });
+  }
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
   pi.registerProvider("media-h4-fixture", {
     api: "media-h4-fixture", apiKey: process.env.MEDIA_H4_NO_AUTH ? "$MEDIA_H4_ABSENT_KEY" : "local-only",
     baseUrl: "http://127.0.0.1:1",
-    models: [{ id: "local", name: "H4 本地验收", input: ["text", "image"], reasoning: false, cost, contextWindow: 8192, maxTokens: 32 }],
+    models: [{ id: "local", name: "H4 本地验收", input: process.env.MEDIA_H2_MODEL_INPUT === "text" ? ["text"] : ["text", "image"], reasoning: false, cost, contextWindow: 8192, maxTokens: 32 }],
     streamSimple(model, context, options) {
       const stream = createAssistantMessageEventStream();
       const users = context.messages.filter(m => m.role === "user").map(m => summarize(m.content));
@@ -89,6 +97,17 @@ export default function after(pi: ExtensionAPI): void {
   } });
   pi.on("session_start", (_event, ctx) => {
     log("ready", { session: ctx.sessionManager.getSessionId(), model: ctx.model?.id, provider: ctx.model?.provider });
+    if (process.env.MEDIA_H2_COMPLETION === "1") {
+      ctx.ui.addAutocompleteProvider(current => ({
+        getSuggestions: async (lines, line, col, options) => lines[line]?.slice(0, col).endsWith("H2_COMP")
+          ? { prefix: "H2_COMP", items: [{ value: "H2_COMPLETED", label: "H2_COMPLETED" }, { value: "H2_ALT", label: "H2_ALT" }] }
+          : current.getSuggestions(lines, line, col, options),
+        applyCompletion: (lines, line, col, item, prefix) => prefix === "H2_COMP"
+          ? { lines: lines.map((text, index) => index === line ? text.slice(0, col - prefix.length) + item.value + text.slice(col) : text),
+            cursorLine: line, cursorCol: col - prefix.length + item.value.length }
+          : current.applyCompletion(lines, line, col, item, prefix),
+      }));
+    }
     // 只恢复真实编辑器草稿，不调用附件处理器或宿主私有方法。
     ctx.ui.onTerminalInput(data => {
       if (editorConflict && (data === "\r" || data === "\n") && ctx.ui.getEditorText() === "/prompt-attach send") {

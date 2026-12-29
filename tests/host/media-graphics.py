@@ -149,10 +149,11 @@ print(["X","Y","Width","Height"].map { String(describing:bounds[$0]!) }.joined(s
         rectangle = subprocess.check_output(['swift', '-e', swift, self.title], text=True, timeout=8).strip()
         path = self.destination.parent / ('media-graphics-' + label + '.png')
         subprocess.run(['/usr/sbin/screencapture', '-x', '-R' + rectangle, str(path)], check=True, timeout=5)
-        from PIL import Image
-        with Image.open(path) as image:
-            histogram = image.convert('RGB').getcolors(image.width * image.height)
-        counts = {rgb: count for count, rgb in histogram}
+        raw = subprocess.check_output([shutil.which('ffmpeg'), '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], timeout=5)
+        counts = {}
+        for offset in range(0, len(raw) - 2, 3):
+            rgb = (raw[offset], raw[offset + 1], raw[offset + 2])
+            counts[rgb] = counts.get(rgb, 0) + 1
         item = dict(path=str(path.relative_to(ROOT)), sha256=sha(path), pixels={color: counts.get(rgb, 0) for color, rgb in COLORS.items()})
         if label.endswith('-video-six-frame'):
             targets = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 0, 255)]
@@ -226,12 +227,32 @@ class Host:
     def screen(self):
         return self.run.tmux('capture-pane', '-p', '-t', self.target)
 
+    def current_attachment_ordinals(self):
+        lines = self.screen().splitlines()
+        prompt = max((index for index, line in enumerate(lines) if line.startswith('φ >')), default=None)
+        if prompt is None:
+            return []
+        block = []
+        for line in reversed(lines[:prompt]):
+            if not line.strip() and not block:
+                continue
+            if re.search(r'[╭╰│]|[▧▷] #\d+|准备中|准备失败|等待提交确认', line):
+                block.append(line)
+            else:
+                break
+        if any(state in '\n'.join(block) for state in ('准备中', '准备失败', '等待提交确认')):
+            return []
+        return sorted({int(value) for line in block for value in re.findall(r'[▧▷] #(\d+)', line)})
+
+    def ready_items(self):
+        return len(self.current_attachment_ordinals())
+
     def add(self, count, blue=False):
         for index in range(count):
             path = self.run.fixtures[1 if blue and count == 1 else index]
             self.command('add ' + json.dumps(str(path)))
-        self.run.wait(lambda: len(re.findall(r'#\d+ .*?ready', self.screen())) >= count, '附件未ready:' + self.label)
-        # 生产异步缩略图与模型准备是独立工作；等待实际placement/文本状态而非固定长睡眠。
+        self.run.wait(lambda: self.ready_items() >= count, '附件未ready:' + self.label)
+        # 生产异步缩略图与模型准备是独立工作；等待当前卡片/列表状态而非固定长睡眠。
 
     def output(self, start=0):
         return WIDGET.capture(self.raw.read_bytes()[start:])
@@ -334,11 +355,11 @@ def exercise_main(run, mode, passthrough):
             for _ in range(3):
                 host.barrier()
             checks['redrawNoUpload'] = host.output(start)['uploads'] == 0
-            ordinals = re.findall(r'#(\d+)\s+fixture-1\.png', host.screen())
-            if not ordinals:
-                raise AssertionError('找不到生产列表中第一张附件的真实编号')
-            # regular capture可包含旧transcript；当前dock在底部，取最后一项而非历史首项。
-            host.command('remove #' + ordinals[-1])
+            ordinals = host.current_attachment_ordinals()
+            if len(ordinals) < 2:
+                raise AssertionError('找不到生产列表中两张附件的真实编号')
+            # 当前控件在底部且只统计当前块，取第一项移除红色附件。
+            host.command('remove #' + str(ordinals[0]))
             colors = run.shot(label + '-remove')
             checks['removeKeepsBlue'] = colors['red'] == 0 and colors['blue'] > 100
             checks['removeTargetsOwned'] = set(host.output(start)['deletes']) <= ids and len(set(host.output(start)['deletes'])) == 1
@@ -443,7 +464,7 @@ def exercise_main(run, mode, passthrough):
     expected_video = host.wait_event('video-expected', offset)
     start = host.offset()
     host.command('add ' + json.dumps(str(run.video)))
-    run.wait(lambda: 'video-contact-sheet' in host.screen() and 'ready 960×360' in host.screen(), '视频拼图未ready')
+    run.wait(lambda: '▷ #1' in host.screen() and host.ready_items() >= 1, '视频拼图未ready')
     host.wait_images(1, start)
     video_output = host.output(start)
     video_ids = upload_ids(video_output)
@@ -606,12 +627,49 @@ def exercise_dynamic(run, mode, kind, direct_quit=False):
         run.tmux('set-option', '-g', 'allow-passthrough', 'on')
 
 
+def exercise_video(run, mode, passthrough):
+    label = 'video-' + mode + '-' + passthrough
+    run.tmux('set-option', '-g', 'allow-passthrough', passthrough)
+    host = run.host(label, mode)
+    case = {'name': label, 'checks': {}, 'phases': {}}
+    run.result['cases'].append(case)
+    checks = case['checks']
+    offset = len(host.rows())
+    host.send('/media-graphics-video-expected')
+    expected_video = host.wait_event('video-expected', offset)
+    start = host.offset()
+    host.run.tmux('send-keys', '-t', host.target, '-l', '\x1b[200~' + json.dumps(str(run.video)) + '\x1b[201~')
+    run.wait(lambda: '▷ #1' in host.screen() and host.ready_items() >= 1, '视频拼图未ready')
+    run.wait(lambda: len(upload_ids(host.output(start))) >= 1, '视频预览未上传')
+    time.sleep(.2)
+    video_output = host.output(start)
+    video_ids = upload_ids(video_output)
+    run.shot(label + '-video-six-frame')
+    checks['videoSixColorsVisible'] = all(count > 100 for count in run.result['screenshots'][-1]['videoSixColors'])
+    cell = host.terminal_facts['clientFacts'][0].split('\t')
+    cell_width, cell_height = int(cell[1]), int(cell[2])
+    video_placements = [row for row in video_output['commands'] if row.get('a') == 'p']
+    checks['videoAspectPreserved'] = bool(video_placements) and all(
+        abs(int(row['c']) * cell_width - int(row['r']) * cell_height * (960 / 360))
+        <= cell_width + cell_height * (960 / 360) for row in video_placements)
+    checks['videoOnePreview'] = len(video_ids) == 1
+    checks['videoDefaultSheetGeometry'] = expected_video['width'] == 960 and expected_video['height'] == 360 and expected_video['frames'] == 6
+    offset = len(host.rows())
+    host.run.tmux('send-keys', '-t', host.target, 'Enter')
+    video_provider = host.wait_event('provider', offset, lambda row: row['text'] == '')
+    host.wait_event('settled', offset)
+    checks['videoModelOneImageUnchanged'] = len(video_provider['images']) == 1 and video_provider['images'] == expected_video['images']
+    case['video'] = {'expected': expected_video, 'preview': video_output, 'provider': video_provider, 'sourceSha256': sha(run.video)}
+    case['host'] = host.snapshot()
+    run.tmux('pipe-pane', '-t', host.target)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pi-bin', default='/Users/jackice/.bun/bin/pi')
     parser.add_argument('--entry', type=Path, default=ROOT / 'index.ts', help='真实生产入口；可指定隔离npm安装的候选index.ts/dist入口')
     parser.add_argument('--out', type=Path, default=ROOT / 'docs/evidence/media-graphics.json')
-    parser.add_argument('--cases', choices=['all', 'main', 'keyboard', 'kitty-keyboard', 'modify-keyboard', 'fallback', 'dynamic', 'dynamic-quit'], default='all')
+    parser.add_argument('--cases', choices=['all', 'main', 'video', 'keyboard', 'kitty-keyboard', 'modify-keyboard', 'fallback', 'dynamic', 'dynamic-quit'], default='all')
     parser.add_argument('--mode', choices=['all', 'regular', 'fullscreen'], default='all')
     parser.add_argument('--passthrough', choices=['both', 'on', 'all'], default='both')
     args = parser.parse_args()
@@ -627,6 +685,8 @@ def main():
             for passthrough in passthroughs:
                 if args.cases in ['all', 'main']:
                     exercise_main(run, mode, passthrough)
+                if args.cases in ['all', 'video']:
+                    exercise_video(run, mode, passthrough)
                 if args.cases in ['all', 'keyboard']:
                     exercise_keyboard(run, mode, passthrough)
                 if args.cases in ['all', 'kitty-keyboard']:

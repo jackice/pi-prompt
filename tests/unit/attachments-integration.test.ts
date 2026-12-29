@@ -7,14 +7,16 @@ import { createExtension } from "../../src/integration/pi.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); delete process.env.PI_CODING_AGENT_DIR; });
-function harness(enabled = true) {
+function harness(enabled = true, shape: "band" | "native" = "band") {
   const dir = mkdtempSync(join(tmpdir(), "pi-attach-runtime-")); dirs.push(dir); process.env.PI_CODING_AGENT_DIR = dir;
-  writeFileSync(join(dir, "pi-prompt.json"), JSON.stringify({ shape: "native", attachments: { enabled } }));
+  writeFileSync(join(dir, "pi-prompt.json"), JSON.stringify({ shape, attachments: { enabled } }));
   const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
   const commands = new Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<void> }>();
   const notify = vi.fn(); const setWidget = vi.fn();
+  let editorFactory: unknown;
   let session = "session-a";
-  const ctx = { mode: "tui", cwd: dir, ui: { theme: { fg: (_x: string, s: string) => s }, getEditorComponent: () => undefined, notify, setWidget },
+  const ctx = { mode: "tui", cwd: dir, ui: { theme: { fg: (_x: string, s: string) => s }, getEditorComponent: () => editorFactory,
+    setEditorComponent: (factory: unknown) => { editorFactory = factory; }, notify, setWidget },
     sessionManager: { getSessionId: () => session, getSessionName: () => undefined, getEntries: () => [] },
     getContextUsage: () => undefined } as unknown as ExtensionContext;
   const pi = { on: (name: string, fn: (event: unknown, ctx: ExtensionContext) => unknown) => handlers.set(name, fn),
@@ -25,6 +27,15 @@ function harness(enabled = true) {
   return { dir, ctx, notify, setWidget, emit: (name: string) => handlers.get(name)?.({}, ctx),
     command: (args: string) => commands.get("prompt-attach")!.handler(args, ctx), changeSession: () => { session = "session-b"; } };
 }
+
+test("native shape 无法安全预检时停用附件并提示原因", async () => {
+  const h = harness(true, "native");
+  expect(h.notify.mock.calls.some(call => String(call[0]).includes("shape=native"))).toBe(true);
+  expect(h.setWidget).not.toHaveBeenCalled();
+  await h.command("add a.png");
+  expect(h.notify.mock.calls.at(-1)?.[0]).toContain("未启用");
+  h.emit("session_shutdown");
+});
 
 test("禁用附件不会安装widget，管理命令明确不可用", async () => {
   const h = harness(false);

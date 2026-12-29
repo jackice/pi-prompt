@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 — 2026-12-29
+
+- Add a synchronous attachment submission gate in front of native editor submission. Failed, preparing, reserved, non-vision, busy, and follow-up attachment submissions are refused before the host clears the draft, preserving text, cursor, labels, expanded paste, Undo, and attachments.
+- Preserve extension shortcut, autocomplete, slash command, bracketed paste, keybinding rebinding, and IME behavior. Ignore Kitty keyboard release events and reject runtime native preset switches while attachments are enabled.
+- Write identity-bound `pi-prompt.attachments` custom entries on `assistant` `message_start` after the user message is persisted. Mapping failures fall back to anonymous sources; evidence write failures are diagnosed without resending.
+- Update video contact sheets to midpoint-seek thumbnails with bounded workers and process-group cleanup, and include third-party notices.
+
 ## 0.6.3 — 2026-12-17
 
 - Insert identity-bound attachment labels at the editor cursor. Backspace/Delete removes the entire label and its image without the previous empty-editor selection mode; handwritten labels remain ordinary text.

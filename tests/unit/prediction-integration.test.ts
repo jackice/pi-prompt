@@ -27,7 +27,7 @@ function harness(options: { enabled?: boolean; supports?: boolean; preset?: stri
   metadata?: { customType?: string; parentId?: string | null; data?: unknown }; bridgeCount?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'prediction-integration-'));
   process.env.PI_CODING_AGENT_DIR = dir;
-  writeFileSync(join(dir, 'pi-prompt.json'), JSON.stringify({ shape: options.preset ?? 'band', composerPredictions: { enabled: options.enabled ?? true }, conversationTimer: { enabled: false } }));
+  writeFileSync(join(dir, 'pi-prompt.json'), JSON.stringify({ shape: options.preset ?? 'band', attachments: { enabled: false }, composerPredictions: { enabled: options.enabled ?? true }, conversationTimer: { enabled: false } }));
   const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
   const commands = new Map<string, Parameters<ExtensionAPI['registerCommand']>[1]['handler']>();
   const entries = new Map<string, SessionEntry>();

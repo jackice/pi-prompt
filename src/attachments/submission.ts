@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
-import { AttachmentStore, type AttachmentSnapshot } from "./store.ts";
+import { decideAttachmentGate, type AttachmentGateDecision, type AttachmentGateMode } from "./gate.ts";
+import { buildMediaAttachmentEntry } from "./source-record.ts";
+import { writeAttachmentEvidence } from "./source-writer.ts";
+import { AttachmentStore, type AttachmentSnapshot, type DraftAttachment } from "./store.ts";
 
 type Image = InputEvent["images"] extends (infer T)[] | undefined ? T : never;
 interface Attempt {
@@ -12,11 +15,13 @@ interface Attempt {
   readonly snapshot: AttachmentSnapshot;
   readonly digest: string;
   readonly dispatch: Image[] | undefined;
+  readonly drafts: readonly DraftAttachment[];
   ownObserved: boolean;
   observed: object | undefined;
   observationCount: number;
   ambiguous: boolean;
   state: "reserved" | "unconfirmed";
+  evidenceState?: "written" | "failed" | "skipped";
 }
 
 // 为八个已准备附件及原生图片设置读取上限；超限保持未确认，不无界读取历史。
@@ -115,28 +120,69 @@ export class AttachmentSubmission {
     private readonly onChange: () => void,
   ) {}
 
+  checkGate(ctx: ExtensionContext, input: { mode: AttachmentGateMode; hasText: boolean; hasMarkers: boolean }): AttachmentGateDecision {
+    const items = this.store.list();
+    if (items.length === 0) return { allow: true, mode: "native" };
+    const inputs = ctx.model?.input;
+    return decideAttachmentGate({
+      items,
+      attempt: this.#attempt !== undefined,
+      modelSupportsImages: Array.isArray(inputs) && inputs.includes("image"),
+      idle: typeof ctx.isIdle === "function" ? ctx.isIdle() : true,
+      ...input,
+    });
+  }
+
   input(event: InputEvent, ctx: ExtensionContext): InputEventResult | void {
     if (this.#disposed) return;
     if (event.source !== "interactive") {
       this.#observeInput(event, ctx);
       return;
     }
-    if (!event.text.trim() || event.text.trimStart().startsWith("/")) return;
-    if (this.#attempt) {
-      this.#observeInput(event, ctx);
-      this.#notify(ctx, "不支持待确认期间再次附加附件：本次文字及已有原生图片继续原生提交，不追加附件，也不覆盖编辑器；上一批仍保留。 ");
-      return { action: "continue" };
-    }
-    if (!this.store.list().some(item => item.status === "ready")) return;
-    if (!ctx.model?.input.includes("image")) {
-      this.#notify(ctx, "当前模型不支持图片输入：不追加扩展图片，文字继续原生提交；扩展附件仍保留。 ");
-      return { action: "continue" };
+    const trimmedStart = event.text.trimStart();
+    if (!event.text.trim() || trimmedStart.startsWith("/") || trimmedStart.startsWith("!")) return;
+    const decision = this.checkGate(ctx, {
+      mode: "text",
+      hasText: event.text.trim().length > 0,
+      hasMarkers: false,
+    });
+    if (!decision.allow) {
+      this.#notify(ctx, decision.message);
+      return { action: "handled" };
     }
     const snapshot = this.store.snapshotReady();
     if (!snapshot) return;
     const images = [...(event.images ?? []), ...snapshot.images];
     this.#reserve(snapshot, event.text, images, ctx);
     return { action: "transform", text: event.text, images };
+  }
+
+  /**
+   * 用户消息已落盘且助手锚点尚未建立的公开时点：仅在 H2 候选唯一匹配时写入附件证据。
+   * 写入失败只诊断，不重发用户消息；映射不确定时跳过，由 Sources 保持匿名 fallback。
+   */
+  onAssistantMessageStart(ctx: ExtensionContext): void {
+    const attempt = this.#attempt;
+    if (!attempt || this.#disposed || attempt.evidenceState !== undefined) return;
+    const candidate = this.#candidate(attempt, ctx);
+    if (!candidate || !record(candidate.message)) return;
+    const entry = buildMediaAttachmentEntry({
+      userEntryId: candidate.id,
+      snapshot: attempt.snapshot,
+      drafts: attempt.drafts,
+      finalContent: candidate.message.content,
+    });
+    if (!entry) {
+      attempt.evidenceState = "skipped";
+      return;
+    }
+    const result = writeAttachmentEvidence(this.pi, ctx.sessionManager, entry, attempt.session);
+    if (!result.ok) {
+      attempt.evidenceState = "failed";
+      this.#notify(ctx, `附件来源记录写入失败（${result.reason}）；消息已提交，不会重发。`);
+      return;
+    }
+    attempt.evidenceState = "written";
   }
 
   observeMessage(message: unknown, ctx: ExtensionContext): void {
@@ -185,11 +231,11 @@ export class AttachmentSubmission {
       this.#notify(ctx, "该批附件仍待确认，禁止再次发送；请核对历史或人工 discard。 ");
       return false;
     }
-    if (!ctx.hasUI || !ctx.isIdle()) {
-      this.#notify(ctx, "纯图发送需要空编辑器和空闲互动会话；原文字与附件草稿已保留。 ");
+    const decision = this.checkGate(ctx, { mode: "inline", hasText: false, hasMarkers: true });
+    if (!decision.allow) {
+      this.#notify(ctx, decision.message);
       return false;
     }
-    if (!this.#visual(ctx)) return false;
     const snapshot = this.store.snapshotReady();
     if (!snapshot) {
       this.#notify(ctx, "没有准备完成的图片附件。 ");
@@ -238,19 +284,18 @@ export class AttachmentSubmission {
     this.#foreign.clear();
   }
 
-  #visual(ctx: ExtensionContext): boolean {
-    if (ctx.model?.input.includes("image")) return true;
-    this.#notify(ctx, "当前模型不支持图片输入；已拒绝提交，图片附件仍保留。 ");
-    return false;
-  }
-
   #reserve(snapshot: AttachmentSnapshot, text: string, images: Image[], ctx: ExtensionContext, dispatch?: Image[]): Attempt {
     this.#scopeForeign(ctx);
     const expected = inputDigest(text, images);
+    const items = new Map(this.store.list().map(item => [item.id, item] as const));
+    const drafts = snapshot.attachmentIds.flatMap(id => {
+      const item = items.get(id);
+      return item ? [item] : [];
+    });
     const attempt: Attempt = {
       epoch: this.#epoch, session: ctx.sessionManager.getSessionId(), leaf: ctx.sessionManager.getLeafId(),
       cursor: new Set(ctx.sessionManager.getEntries().map(entry => entry.id)), snapshot, digest: expected,
-      dispatch, ownObserved: false, observed: undefined, observationCount: 0,
+      drafts, dispatch, ownObserved: false, observed: undefined, observationCount: 0,
       ambiguous: this.#foreignOverflow || this.#foreign.has(expected), state: "reserved",
     };
     this.#attempt = attempt;
