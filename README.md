@@ -18,9 +18,9 @@ Working…                                                    Session title
 
 | Component | Verified version |
 |---|---|
-| Pi | 媒体附件：官方 1.9.1；历史状态带验证见兼容文档 |
+| Pi | Media attachments: official 1.9.1; older status-band validation in compatibility docs |
 | Node | v25.9.0 |
-| `@jackice/pi-ui` | 媒体实现依赖范围 `^0.11.6` |
+| `@jackice/pi-ui` | Media implementation dependency range `^0.11.6` |
 | Platform | macOS arm64 (Ghostty/tmux PTY, 100×24 and 120×30) |
 
 The extension uses Pi's public editor hooks, native activity indicator, `setEditorComponent`, `getContextUsage`, and session APIs. Only `footerMode: "none"` calls `setFooter`, to install a zero-row component. No private fields, `Reflect`, deep imports, or monkey patching.
@@ -31,7 +31,7 @@ The extension uses Pi's public editor hooks, native activity indicator, `setEdit
 pi install npm:@jackice/pi-prompt
 ```
 
-`@jackice/pi-ui` 是普通运行依赖（当前范围 `^0.11.6`），由 Pi 安装器解析；Pi 宿主仍为开放 peer 范围。版本范围不代表所有组合已验收，媒体功能当前实测官方 Pi 1.9.1。
+`@jackice/pi-ui` is a regular runtime dependency (current range `^0.11.6`) resolved by the Pi installer; Pi itself remains an open peer range. Version ranges do not mean every combination has been verified; media functionality is currently tested on official Pi 1.9.1.
 
 ## Configuration
 
@@ -76,27 +76,27 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
 - With `icons=ascii`, the prefix and brand must be ASCII; separators and the gauge use ASCII glyphs.
 - The Git provider starts only when a `git` segment is in use or `git.enabled` is `true`.
 
-### 图片附件与可选视频拼图（0.6.0）
+### Image attachments and optional video contact sheets (0.6.0)
 
-`/prompt-attach add "<path>"` 导入图片，`list/remove/clear/retry/status` 管理会话内草稿。普通文本 Enter 保留原文与原生图片，并追加当前 ready 附件；纯图片用 `/prompt-attach send`。只有会话持久化记录可唯一归因时才释放；状态未确认时保留、不自动重发，可经 `discard-unconfirmed` 确认后丢弃本地副本。
+`/prompt-attach add "<path>"` imports images; `list/remove/clear/retry/status` manage session-local drafts. Plain-text Enter preserves the original text and native images and appends the ready attachments; use `/prompt-attach send` for images only. Attachments are released only when a persisted session record can be uniquely attributed. In an unconfirmed state, attachments are retained without automatic resend; `discard-unconfirmed` discards the local copies after explicit confirmation.
 
-附件管理默认开启，`attachments.enabled=false` 可关闭。视频默认关闭；显式设置 `attachments.video.enabled=true` 并安装 FFmpeg/ffprobe 后，默认将6帧均匀采样合成为一张960×360 PNG提交，不含音轨或完整视频，可能遗漏瞬间。
+Attachment management is enabled by default; set `attachments.enabled=false` to disable it. Video is disabled by default. Explicitly enable `attachments.video.enabled=true` and install FFmpeg/ffprobe to sample six frames evenly into one 960×360 PNG by default; the image contains no audio or full video and may miss unsampled moments.
 
-**0.6.0 在指定 Ghostty/tmux 环境支持缩略图，其余环境保守降级文本；已完成生产入口与实际安装包验收。** 不支持原生Ctrl+V自动预览、原生历史大图或空编辑器Enter直接发送纯图。 后置扩展剥图/替图等组合不受支持，保留附件不等于阻止纯文字发送。会话/树切换、reload和退出会丢弃未发送草稿。使用前请读[媒体附件说明](docs/media-attachments.md)，包括模型能力、资源预算、未确认恢复与视频配置。
+**Version 0.6.0 supports thumbnails in verified Ghostty/tmux environments and conservatively falls back to text elsewhere; production-entry and installed-package acceptance are complete.** Native Ctrl+V auto-preview, large native-history images, and sending images directly from an empty editor with Enter are not supported. Post-processing extensions that strip or replace images are unsupported; retaining attachments does not guarantee blocking text-only sends. Session/branch switches, reload, and exit discard unsent drafts. Read [media attachments](docs/media-attachments.md) before use for model capabilities, resource budgets, unconfirmed recovery, and video configuration.
 
-### 下一步补全（0.5.0 自行试用）
+### Composer predictions (0.5.0 opt-in trial)
 
-`composerPredictions.enabled` 默认关闭，仅接受显式布尔值。非法字段会关闭预测并报告配置错误；加载其它硬错误时也会单独关闭预测，其它字段仍按原策略保留上一份有效配置，不会继承旧的预测启用状态。
+`composerPredictions.enabled` is disabled by default and accepts only explicit boolean values. Invalid fields disable predictions and report configuration errors; loading another hard error also disables predictions separately, while other fields keep the last valid configuration as before and do not inherit stale prediction enablement.
 
-已接入单候选灰字、前缀续显和独立请求计量。草稿是建议的单行严格前缀且光标在末尾时，Tab/Right 只补入完整剩余文本；原生补全优先，Enter 才提交真实草稿，undo 可恢复接受前的前缀。窄屏灰字部分可见时仍可补入完整后缀；完全不可见，或 Pi 已感知尺寸变化但新帧尚未绘制时，按键交回原生编辑器。不保证中文输入法开始组字时隐藏灰字，组字由终端/OS 处理。
+Single-candidate gray text, prefix continuation, and independent request metering are implemented. When the draft is a strict single-line prefix of the suggestion and the cursor is at the end, Tab/Right inserts only the complete remaining suffix; native completion takes priority, Enter submits the real draft, and undo restores the pre-accept prefix. When gray text is partially visible on narrow screens, the full suffix can still be accepted; if it is completely invisible, or Pi has detected a size change but the new frame has not been drawn yet, keys are passed back to the native editor. Hiding gray text while a CJK IME is composing is not guaranteed; composition is handled by the terminal/OS.
 
-**0.5.1 不再限制固定 Pi 版本或模型名单，按宿主公开能力决定是否可用；不代表所有组合已经验证兼容或质量通过。** 选择当前模型，并设置 `"composerPredictions": { "enabled": true }` 后重新加载扩展。会通过 Pi 的现有认证向当前供应商发送少量近期对话，产生额外请求与可能的费用；默认关闭且关闭时零预测请求。缺少公开 registry 流式接口、非 TUI 或来源不可确认时仍保持关闭；不同模型可能弃权、报错或生成不准确建议。
+**Version 0.5.1 no longer pins a fixed Pi version or model allowlist; availability is determined by public host capabilities and does not imply every combination is verified or quality-accepted.** Select the current model and set `"composerPredictions": { "enabled": true }`, then reload extensions. It sends a small amount of recent conversation to the current provider through Pi's existing authentication, which may add requests and cost; it is disabled by default and makes zero prediction requests when off. It remains off when the public registry streaming interface is unavailable, outside TUI mode, or when provenance cannot be verified; different models may abstain, error, or generate inaccurate suggestions.
 
-已知限制：最新开发集正类 15/22、负类弃权 6/8，未达门槛；候选可能重复已答、角色错位或不准确，接受后务必检查，Enter 才提交。官方 Pi 1.9.1 在极窄视口接受宽字符可能崩溃，避免该场景。DeepSeek 未证明来源的 usage 记为 unknown，不当作免费或零用量。此次由用户明确接受这些限制后发布，非质量签收。
+Known limits: on the latest development set, positives are 15/22 and negative abstentions 6/8, below the gate; suggestions may repeat an answered question, mix roles, or be inaccurate—always review before accepting, and only Enter submits. Official Pi 1.9.1 may crash when accepting wide characters in extremely narrow viewports; avoid that case. Usage without a proven source of DeepSeek measurements is recorded as unknown and is not treated as free or zero usage. This release was explicitly accepted by the user with these limits; it is not a quality sign-off.
 
-`/prompt-ui status` 显示 off、unsupported 或运行/阻断/账本错误状态，以及逻辑请求、已知/未知用量与 provider 调用数；未观测的物理请求和内部重试为 unknown。独立日志位于 agentDir 下 `pi-prompt/prediction-usage/`，不记录对话或候选正文。未知历史来源会保守跳过，不能从角色或相同文本猜测来源。
+`/prompt-ui status` shows off, unsupported, or running/blocked/ledger-error states, plus logical requests, known/unknown usage, and provider call counts; unobserved physical requests and internal retries are unknown. Independent logs live under agentDir at `pi-prompt/prediction-usage/` and contain no conversation or candidate text. Unknown historical provenance is conservatively skipped rather than guessed from roles or identical text.
 
-与指标扩展共存时，仅把紧邻该助手、精确绑定同一回复的单条已知指标记录视为元数据；指标内容不会进入预测。其它新消息、未知自定义记录或分支变化仍撤销资格，不追溯猜测旧助手。
+When coexisting with the metrics extension, only a single known metrics record immediately adjacent to that assistant and precisely bound to the same reply is treated as metadata; metrics content is not included in predictions. Other new messages, unknown custom entries, or branch changes still revoke eligibility and never retroactively guess an older assistant message.
 
 ### Session names
 
