@@ -4,11 +4,37 @@ import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } fro
 import { decideAttachmentGate, type AttachmentGateDecision, type AttachmentGateMode } from "./gate.ts";
 import { buildMediaAttachmentEntry } from "./source-record.ts";
 import { writeAttachmentEvidence, writePasteAttachmentEvidence } from "./source-writer.ts";
-import { buildPasteAttachmentEntry } from "./paste-record.ts";
+import { PASTE_ENTRY_MAX_BYTES, buildPasteAttachmentEntry, pasteAttachmentEntryBytes, type PasteFileItemV1 } from "./paste-record.ts";
 import { parsePasteReference, verifyPasteFile } from "./paste-file.ts";
-import { AttachmentStore, type AttachmentSnapshot, type DraftAttachment } from "./store.ts";
+import { AttachmentStore, type AttachmentSnapshot, type DraftAttachment, type TextFileSnapshot } from "./store.ts";
 
 type Image = InputEvent["images"] extends (infer T)[] | undefined ? T : never;
+
+export interface SubmissionDraftRange {
+  readonly id: string;
+  readonly start: number;
+  readonly end: number;
+  readonly kind?: "media" | "text-file";
+}
+
+export interface SubmissionDraftSnapshot {
+  readonly text: string;
+  readonly expandedText: string;
+  readonly ranges: readonly SubmissionDraftRange[];
+  readonly observedIds: readonly string[];
+  readonly cursor: number;
+}
+
+export interface SubmissionDraftPort {
+  take(expandedText: string): SubmissionDraftSnapshot | undefined;
+  restore(snapshot: SubmissionDraftSnapshot): boolean;
+}
+
+export interface AttachmentSubmissionOptions {
+  readonly agentDir?: string;
+  readonly draft?: SubmissionDraftPort;
+  readonly verifyFile?: (file: TextFileSnapshot) => Promise<boolean>;
+}
 interface Attempt {
   readonly epoch: number;
   readonly session: string;
@@ -115,12 +141,20 @@ export class AttachmentSubmission {
   #foreign = new Set<string>();
   #foreignOverflow = false;
   #foreignSession: string | undefined;
+  #agentDir: string | undefined;
+  #draft: SubmissionDraftPort | undefined;
+  #verifyFile: ((file: TextFileSnapshot) => Promise<boolean>) | undefined;
 
   constructor(
     private readonly store: AttachmentStore,
     private readonly pi: ExtensionAPI,
     private readonly onChange: () => void,
-  ) {}
+    options: AttachmentSubmissionOptions = {},
+  ) {
+    this.#agentDir = options.agentDir;
+    this.#draft = options.draft;
+    this.#verifyFile = options.verifyFile;
+  }
 
   checkGate(ctx: ExtensionContext, input: { mode: AttachmentGateMode; hasText: boolean; hasMarkers: boolean }): AttachmentGateDecision {
     const items = this.store.list();
@@ -155,7 +189,10 @@ export class AttachmentSubmission {
     const snapshot = this.store.snapshotReady();
     if (!snapshot) return;
     const images = [...(event.images ?? []), ...snapshot.images];
-    if ((snapshot.fileIds?.length ?? 0) > 0) return this.#inputWithFiles(snapshot, event, ctx, images);
+    if ((snapshot.fileIds?.length ?? 0) > 0) {
+      const draft = this.#draft?.take(event.text);
+      return this.#inputWithFiles(snapshot, event, ctx, images, draft);
+    }
     this.#reserve(snapshot, event.text, images, ctx);
     return { action: "transform", text: event.text, images };
   }
@@ -165,33 +202,61 @@ export class AttachmentSubmission {
     event: InputEvent,
     ctx: ExtensionContext,
     images: Image[],
+    draft: SubmissionDraftSnapshot | undefined,
   ): Promise<InputEventResult | void> {
+    const epoch = this.#epoch;
+    const session = ctx.sessionManager.getSessionId();
     const files = snapshot.files ?? [];
     let ok = files.length === (snapshot.fileIds?.length ?? 0);
+    let failureMessage: string | undefined;
     for (const file of files) {
       if (!ok) break;
+      if (!this.#validationCurrent(snapshot, epoch, session, ctx)) return { action: "handled" };
       const parsed = parsePasteReference(file.reference);
       if (!parsed || parsed.id !== file.id || parsed.path !== file.path || !event.text.includes(file.reference)) {
         ok = false;
         break;
       }
-      ok = await verifyPasteFile(file);
-    }
-    if (!ok) {
-      if (!this.#disposed) {
-        this.store.settle(snapshot, "not-delivered");
-        this.#notify(ctx, "粘贴文件缺失或已变化，本次提交已阻止；请恢复文件或移除引用后重试。");
-        if (typeof ctx.ui.setEditorText === "function") ctx.ui.setEditorText(event.text);
-        this.onChange();
+      const verified = this.#verifyFile
+        ? await this.#verifyFile(file)
+        : await verifyPasteFile(this.#agentDir === undefined ? file : { ...file, agentDir: this.#agentDir });
+      if (!this.#validationCurrent(snapshot, epoch, session, ctx)) return { action: "handled" };
+      if (!verified) {
+        ok = false;
+        break;
       }
-      return { action: "handled" };
     }
-    if (this.#disposed) {
+    if (ok) {
+      const items: PasteFileItemV1[] = files.map(({ id, path, title, sha256, bytes, lines, reference }) => ({
+        id, path, title, sha256, bytes, lines, reference,
+      }));
+      if (pasteAttachmentEntryBytes(items) > PASTE_ENTRY_MAX_BYTES) {
+        ok = false;
+        failureMessage = "粘贴附件来源记录超过 64 KiB 协议预算，本次提交已阻止；请减少或缩短路径后重试。";
+      }
+    }
+    if (!this.#validationCurrent(snapshot, epoch, session, ctx)) return { action: "handled" };
+    if (!ok) {
       this.store.settle(snapshot, "not-delivered");
+      this.#notify(ctx, failureMessage ?? "粘贴文件缺失或已变化，本次提交已阻止；请恢复文件或移除引用后重试。");
+      if (!(draft && this.#draft?.restore(draft)) && typeof ctx.ui.setEditorText === "function") {
+        ctx.ui.setEditorText(event.text);
+      }
+      this.onChange();
       return { action: "handled" };
     }
     this.#reserve(snapshot, event.text, images, ctx);
     return { action: "transform", text: event.text, images };
+  }
+
+  #validationCurrent(
+    snapshot: AttachmentSnapshot,
+    epoch: number,
+    session: string,
+    ctx: ExtensionContext,
+  ): boolean {
+    return !this.#disposed && this.#epoch === epoch && this.store.isReserved(snapshot) &&
+      ctx.sessionManager.getSessionId() === session;
   }
 
   /**
@@ -215,8 +280,12 @@ export class AttachmentSubmission {
       drafts: attempt.drafts,
       finalContent: candidate.message.content,
     });
+    const missingPaste = (attempt.snapshot.fileIds?.length ?? 0) > 0 && !pasteEntry;
     if (!mediaEntry && !pasteEntry) {
       attempt.evidenceState = "skipped";
+      if (missingPaste) {
+        this.#notify(ctx, "粘贴附件来源记录未写入（校验或 64 KiB 预算限制）；消息已提交，不会重发。");
+      }
       return;
     }
     let failure: string | undefined;
@@ -232,6 +301,9 @@ export class AttachmentSubmission {
       attempt.evidenceState = "failed";
       this.#notify(ctx, `附件来源记录写入失败（${failure}）；消息已提交，不会重发。`);
       return;
+    }
+    if (missingPaste) {
+      this.#notify(ctx, "粘贴附件来源记录未写入（校验或 64 KiB 预算限制）；消息已提交，不会重发。");
     }
     attempt.evidenceState = "written";
   }

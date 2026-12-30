@@ -6,14 +6,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { savePasteFile } from "../../src/attachments/paste-file.ts";
 import { AttachmentStore } from "../../src/attachments/store.ts";
-import { AttachmentSubmission } from "../../src/attachments/submission.ts";
+import {
+  AttachmentSubmission,
+  type SubmissionDraftPort,
+  type SubmissionDraftSnapshot,
+} from "../../src/attachments/submission.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn(); });
 
 const image = { type: "image" as const, mimeType: "image/png", data: "aGVsbG8=" };
 
-async function fixture() {
+async function fixture(options: {
+  verifyFile?: (file: { readonly path: string; readonly sha256: string; readonly bytes: number }) => Promise<boolean>;
+} = {}) {
   const agentDir = await mkdtemp(join(tmpdir(), "paste-submission-"));
   const sessionFile = join(agentDir, "session.jsonl");
   await writeFile(sessionFile, "");
@@ -35,7 +41,19 @@ async function fixture() {
     maxCount: 8,
     prepare: async () => ({ mimeType: "image/png", imageData: image.data, width: 2, height: 3 }),
   });
-  const submission = new AttachmentSubmission(store, pi, vi.fn());
+  let draftSnapshot: SubmissionDraftSnapshot | undefined;
+  const restoreDraft = vi.fn(() => true);
+  const draft: SubmissionDraftPort = {
+    take: expandedText => {
+      const snapshot = draftSnapshot;
+      draftSnapshot = undefined;
+      return snapshot?.expandedText === expandedText ? snapshot : undefined;
+    },
+    restore: restoreDraft,
+  };
+  const submission = new AttachmentSubmission(store, pi, vi.fn(), {
+    agentDir, draft, ...(options.verifyFile ? { verifyFile: options.verifyFile } : {}),
+  });
   cleanups.push(async () => { submission.dispose(); store.dispose(); });
   async function addFile(text = "line 1\nline 2", sessionId = "session-1") {
     const begun = store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: Buffer.byteLength(text), previewLines: ["line 1", "line 2"] });
@@ -54,7 +72,10 @@ async function fixture() {
     await appendFile(sessionFile, JSON.stringify(entry) + "\n");
     return entry;
   }
-  return { agentDir, ctx, pi, store, submission, branch, addFile, persist, appendEntry };
+  return {
+    agentDir, ctx, pi, store, submission, branch, addFile, persist, appendEntry,
+    setDraft: (snapshot: SubmissionDraftSnapshot) => { draftSnapshot = snapshot; }, restoreDraft,
+  };
 }
 
 function transformed(result: InputEventResult | void | undefined) {
@@ -99,14 +120,64 @@ describe("text-file attachment submission", () => {
     expect(f.store.list()).toEqual([]);
   });
 
-  it("提交前文件缺失或内容变化会阻止该次提交、恢复文本并保留可重试草稿", async () => {
+  it("提交前文件缺失或内容变化时恢复原始草稿与 marker 身份", async () => {
     const f = await fixture();
     const { saved } = await f.addFile("original");
     await writeFile(saved.path, "tampered");
     const text = `分析 ${saved.reference}`;
+    const snapshot: SubmissionDraftSnapshot = {
+      text: "分析▧ #1",
+      expandedText: text,
+      ranges: [{ id: saved.id, start: 2, end: 6, kind: "text-file" }],
+      observedIds: [saved.id],
+      cursor: 6,
+    };
+    f.setDraft(snapshot);
     expect(await f.submission.input({ type: "input", source: "interactive", text }, f.ctx)).toEqual({ action: "handled" });
-    expect(f.ctx.ui.setEditorText).toHaveBeenCalledWith(text);
+    expect(f.restoreDraft).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
     expect(f.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("缺失或已变化"), "warning");
     expect(f.store.list()[0]).toMatchObject({ kind: "text-file", status: "ready" });
+  });
+
+  it("异步文件校验期间会话重置后返回 handled，不通知也不恢复旧草稿", async () => {
+    const started = Promise.withResolvers<void>();
+    const decision = Promise.withResolvers<boolean>();
+    const f = await fixture({ verifyFile: async () => { started.resolve(); return decision.promise; } });
+    const { saved } = await f.addFile();
+    const text = `分析 ${saved.reference}`;
+    const pending = f.submission.input({ type: "input", source: "interactive", text }, f.ctx);
+    await started.promise;
+    f.submission.reset();
+    decision.resolve(true);
+    expect(await pending).toEqual({ action: "handled" });
+    expect(f.ctx.ui.notify).not.toHaveBeenCalled();
+    expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
+    expect(f.restoreDraft).not.toHaveBeenCalled();
+    expect(f.store.list()).toEqual([]);
+  });
+
+  it("32 个文件导致 pi-prompt.pastes 超过 64 KiB 时提交前阻止并提示预算", async () => {
+    const f = await fixture({ verifyFile: async () => true });
+    const refs: string[] = [];
+    const longDir = "/" + "a".repeat(2000);
+    for (let index = 0; index < 32; index++) {
+      const begun = f.store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: ["x"] });
+      const path = `${longDir}/${begun.id}.md`;
+      const reference = `[Local attachment: paste-${begun.id}.md; read path: ${JSON.stringify(path)}]`;
+      f.store.completeTextFile(begun.id, {
+        path, sha256: "a".repeat(64), reference, title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: ["x"],
+      });
+      refs.push(reference);
+    }
+    const text = refs.join(" ");
+    const snapshot: SubmissionDraftSnapshot = {
+      text, expandedText: text, ranges: [], observedIds: [], cursor: text.length,
+    };
+    f.setDraft(snapshot);
+    expect(await f.submission.input({ type: "input", source: "interactive", text }, f.ctx)).toEqual({ action: "handled" });
+    expect(f.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringMatching(/64 KiB|预算/), "warning");
+    expect(f.restoreDraft).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(f.store.list().every(item => item.status === "ready")).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,6 +12,7 @@ import {
   savePasteFile,
   serializePasteReference,
   sessionPasteRoot,
+  verifyPasteFile,
 } from "../../src/attachments/paste-file.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -71,6 +73,27 @@ describe("savePasteFile", () => {
     const rootStat = await lstat(sessionPasteRoot(agentDir, "session/with spaces"));
     expect(rootStat.mode & 0o777).toBe(0o700);
     expect((await lstat(join(agentDir, "attachments", "pastes"))).mode & 0o777).toBe(0o700);
+  });
+
+  it("verifyPasteFile 接受受控文件并拒绝 attachments 上级目录符号链接", async () => {
+    const agentDir = await tempDir();
+    const saved = await savePasteFile({ agentDir, sessionId: "s1", text: "hello" });
+    expect(await verifyPasteFile({ ...saved, agentDir })).toBe(true);
+    const evil = await tempDir();
+    await symlink(join(agentDir, "attachments"), join(evil, "attachments"));
+    const hash = saved.path.split("/").at(-2)!;
+    const evilPath = join(evil, "attachments", "pastes", hash, `${saved.id}.md`);
+    expect(await verifyPasteFile({ ...saved, path: evilPath, agentDir: evil })).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("verifyPasteFile 不阻塞在特殊文件 FIFO 上", async () => {
+    const agentDir = await tempDir();
+    const saved = await savePasteFile({ agentDir, sessionId: "s1", text: "hello" });
+    await unlink(saved.path);
+    execFileSync("mkfifo", [saved.path]);
+    const started = Date.now();
+    expect(await verifyPasteFile({ ...saved, agentDir })).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("拒绝 symlink 根目录、超限文本与非法会话 id", async () => {

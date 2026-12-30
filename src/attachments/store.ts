@@ -318,6 +318,10 @@ export class AttachmentStore {
     return snapshot;
   }
 
+  isReserved(snapshot: AttachmentSnapshot): boolean {
+    return !this.#disposed && this.#reserved === snapshot;
+  }
+
   settle(snapshot: AttachmentSnapshot, outcome: "confirmed" | "discarded" | "not-delivered"): boolean {
     if (this.#disposed || this.#reserved !== snapshot) return false;
     for (const id of snapshot.attachmentIds) {

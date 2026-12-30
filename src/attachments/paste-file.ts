@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, realpath, unlink, type FileHandle } from "node:fs/promises";
-import { basename, isAbsolute, join, normalize, relative, sep } from "node:path";
+import { basename, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 import { countPasteLines, formatPasteTitle, normalizePasteNewlines } from "./text-paste.ts";
@@ -14,6 +14,7 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const REFERENCE = /^\[Local attachment: paste-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.md; read path: ("(?:\\.|[^"\\])*")\]$/;
 const UNSAFE_PATH = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const MAX_PATH_BYTES = 2048;
+const MAX_REFERENCE_BYTES = 4096;
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export type PasteFileErrorCode =
@@ -89,7 +90,7 @@ export interface ParsedPasteReference {
 }
 
 export function parsePasteReference(value: unknown): ParsedPasteReference | undefined {
-  if (typeof value !== "string" || value.length > 4096) return undefined;
+  if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > MAX_REFERENCE_BYTES) return undefined;
   const match = REFERENCE.exec(value);
   if (!match) return undefined;
   const id = match[1]!;
@@ -226,19 +227,51 @@ export interface VerifyPasteFileInput {
   readonly path: string;
   readonly sha256: string;
   readonly bytes: number;
+  readonly agentDir?: string;
 }
 
-/** 有界异步读取并核对大小与 sha256；不将文件内容放入内存或日志。 */
+async function verifyControlledPastePath(agentDir: string, path: string): Promise<Awaited<ReturnType<typeof lstat>> | undefined> {
+  const root = resolve(agentDir);
+  const rel = relative(root, path);
+  if (rel.length === 0 || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
+  const segments = rel.split(sep);
+  if (segments.length !== 4 || segments[0] !== "attachments" || segments[1] !== "pastes") return undefined;
+  if (!/^[0-9a-f]{64}$/.test(segments[2] ?? "")) return undefined;
+  const filename = segments[3] ?? "";
+  if (!filename.endsWith(".md") || !validPasteId(filename.slice(0, -3))) return undefined;
+  try {
+    let cursor = await realpath(root);
+    let info = await lstat(cursor);
+    if (info.isSymbolicLink() || !info.isDirectory()) return undefined;
+    for (let index = 0; index < segments.length; index += 1) {
+      cursor = join(cursor, segments[index]!);
+      info = await lstat(cursor);
+      if (info.isSymbolicLink()) return undefined;
+      if (index === segments.length - 1 ? !info.isFile() : !info.isDirectory()) return undefined;
+    }
+    if (await realpath(path) !== cursor) return undefined;
+    return info;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 有界异步读取并核对受控路径、普通文件、大小与 sha256；不将内容放入内存或日志。 */
 export async function verifyPasteFile(input: VerifyPasteFileInput): Promise<boolean> {
   if (!isSafePastePath(input.path) || !/^[0-9a-f]{64}$/.test(input.sha256) ||
       !Number.isSafeInteger(input.bytes) || input.bytes < 0 || input.bytes > PASTE_FILE_MAX_BYTES) {
     return false;
   }
+  const agentDir = input.agentDir ?? getAgentDir();
+  const before = await verifyControlledPastePath(agentDir, input.path);
+  if (!before || before.size !== input.bytes) return false;
   let handle: FileHandle | undefined;
   try {
-    handle = await open(input.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    handle = await open(input.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const info = await handle.stat();
-    if (!info.isFile() || info.size !== input.bytes) return false;
+    if (!info.isFile() || info.size !== input.bytes ||
+        info.dev !== before.dev || info.ino !== before.ino ||
+        info.mtimeMs !== before.mtimeMs) return false;
     const hash = createHash("sha256");
     const buffer = Buffer.allocUnsafe(64 * 1024);
     let position = 0;
@@ -248,7 +281,14 @@ export async function verifyPasteFile(input: VerifyPasteFileInput): Promise<bool
       hash.update(buffer.subarray(0, bytesRead));
       position += bytesRead;
     }
-    return hash.digest("hex") === input.sha256;
+    const after = await handle.stat();
+    if (after.dev !== info.dev || after.ino !== info.ino || after.size !== info.size || after.mtimeMs !== info.mtimeMs) {
+      return false;
+    }
+    if (hash.digest("hex") !== input.sha256) return false;
+    const latest = await verifyControlledPastePath(agentDir, input.path);
+    return latest !== undefined && latest.dev === after.dev && latest.ino === after.ino &&
+      latest.size === after.size && latest.mtimeMs === after.mtimeMs;
   } catch {
     return false;
   } finally {

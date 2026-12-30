@@ -57,6 +57,108 @@ async function fixture(count = 2, config = configuration, labels: widgetModule.A
 beforeEach(() => { vi.clearAllMocks(); mocks.instances.length = 0; mocks.probe.mockReset().mockResolvedValue(safe); });
 
 describe("AttachmentGraphics", () => {
+  it("纯文本文件卡片不探测图形协议，无协议时仍显示名称、预览与 footer", async () => {
+    const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "payload", width: 2, height: 2 }) });
+    const begun = store.beginTextFile({ title: "Pasted 153 lines", lines: 153, bytes: 8192, previewLines: ["P1: continue", "P2: detach", "…"] });
+    store.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/" + "a".repeat(64) + `/${begun.id}.md`,
+      sha256: "b".repeat(64), reference: "ref", title: "Pasted 153 lines", lines: 153, bytes: 8192,
+      previewLines: ["P1: continue", "P2: detach", "…"],
+    });
+    const graphics = new widgetModule.AttachmentGraphics(store, {} as ExtensionContext, () => ({ showImages: true, images: "auto" }),
+      configuration, vi.fn());
+    let component!: Component;
+    const tui = { terminal: { write: vi.fn() }, renderNow: vi.fn(() => component.render(100)) } as unknown as TUI;
+    component = graphics.factory(tui);
+    mocks.probe.mockResolvedValue({ enabled: false, reason: "settings-disabled", attachment: undefined });
+    await graphics.refresh();
+    expect(mocks.probe).not.toHaveBeenCalled();
+    const lines = component.render(40);
+    const output = lines.join("\n");
+    expect(output).toContain("╭");
+    expect(lines[0]).toContain("#1 · File");
+    expect(lines[1]).toContain("paste-1.md");
+    expect(lines[2]).toContain("P1: continue");
+    expect(lines.at(-1)).toContain("153 lines");
+    expect(lines.at(-1)).toContain("8.0 KiB");
+    expect(lines.length).toBeLessThanOrEqual(10);
+    const narrow = component.render(29);
+    expect(narrow).toEqual(["#1 · File · 153 lines"]);
+    expect(component.render(18)).toEqual(["#1 · File"]);
+    expect(component.render(40)[0]).toContain("╭");
+    await graphics.close(false);
+    store.dispose();
+  });
+
+  it("文本文件卡片字符快照：标题、别名、三行预览与 footer", () => {
+    const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "x", width: 2, height: 2 }) });
+    const graphics = new widgetModule.AttachmentGraphics(store, {} as ExtensionContext, () => ({ showImages: true, images: "auto" }),
+      configuration, vi.fn());
+    let component!: Component;
+    const tui = { terminal: { write: vi.fn() }, renderNow: vi.fn(() => component.render(40)) } as unknown as TUI;
+    component = graphics.factory(tui);
+    const begun = store.beginTextFile({ title: "Pasted 153 lines", lines: 153, bytes: 8192, previewLines: ["P1: continue", "P2: detach", "…"] });
+    store.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/" + "a".repeat(64) + `/${begun.id}.md`,
+      sha256: "b".repeat(64), reference: "ref", title: "Pasted 153 lines", lines: 153, bytes: 8192,
+      previewLines: ["P1: continue", "P2: detach", "…"],
+    });
+    expect(component.render(40)).toMatchInlineSnapshot(`
+      [
+        "╭ #1 · File ─────────────╮",
+        "│paste-1.md              │",
+        "│P1: continue            │",
+        "│P2: detach              │",
+        "│…                       │",
+        "│                        │",
+        "│                        │",
+        "│                        │",
+        "│                        │",
+        "╰ 153 lines · 8.0 KiB ───╯",
+      ]
+    `);
+    void graphics.close(false);
+    store.dispose();
+  });
+
+  it("文本卡片 Preparing 使用 warning，Failed 使用 error 语义色", () => {
+    const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "x", width: 2, height: 2 }) });
+    const theme = { fg: vi.fn((_token: Parameters<Theme["fg"]>[0], text: string) => text) };
+    const graphics = new widgetModule.AttachmentGraphics(store, {} as ExtensionContext, () => ({ showImages: true, images: "auto" }),
+      configuration, vi.fn());
+    let component!: Component;
+    const tui = { terminal: { write: vi.fn() }, renderNow: vi.fn(() => component.render(100)) } as unknown as TUI;
+    component = graphics.factory(tui, theme);
+    const begun = store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: ["a"] });
+    component.render(100);
+    expect(theme.fg).toHaveBeenCalledWith("warning", expect.stringContaining("Preparing…"));
+    store.failTextFile(begun.id, "写入失败");
+    theme.fg.mockClear();
+    const failed = component.render(100).join("\n");
+    expect(failed).toContain("Failed · 写入失败");
+    expect(theme.fg).toHaveBeenCalledWith("error", expect.stringContaining("Failed · 写入失败"));
+    void graphics.close(false);
+    store.dispose();
+  });
+
+  it("混合媒体与文本文件共用一个分组布局，卡片显示文件名与预览", async () => {
+    const { store, graphics, component } = await fixture(1);
+    const begun = store.beginTextFile({ title: "Pasted 3 lines", lines: 3, bytes: 12, previewLines: ["alpha", "beta", "…"] });
+    store.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/" + "a".repeat(64) + `/${begun.id}.md`,
+      sha256: "b".repeat(64), reference: "ref", title: "Pasted 3 lines", lines: 3, bytes: 12,
+      previewLines: ["alpha", "beta", "…"],
+    });
+    await graphics.refresh(); graphics.flush();
+    const lines = component.render(100).join("\n");
+    expect(lines).toContain("▧ #1");
+    expect(lines).toContain("#2 · File");
+    expect(lines).toContain("paste-2.md");
+    expect(lines).toContain("alpha");
+    expect(lines).toContain("PLACE:");
+    await graphics.close(false);
+  });
+
   it("同步flush包围唯一帧，普通重绘静态不再上传，render不probe", async () => {
     const { graphics, component, tui, preview } = await fixture();
     await graphics.refresh();
@@ -498,16 +600,20 @@ describe("AttachmentGraphics", () => {
 });
 
 describe("AttachmentGraphics text-file cards", () => {
-  it("无图形或窄屏降级为 #N · File · 行数 · 大小；preparing/failed 使用固定状态文案", async () => {
+  it("无图形协议仍显示文本卡片，窄屏才降级为 #N · File · 行数 · 大小", async () => {
     const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "x", width: 2, height: 2 }) });
     const graphics = new widgetModule.AttachmentGraphics(store, {} as ExtensionContext, () => ({ showImages: true, images: "auto" }), configuration, vi.fn());
     const begun = store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: ["a", "b"] });
-    expect(graphics.render(100).join("\n")).toContain("#1 · File · Preparing…");
+    const pending = graphics.render(100).join("\n");
+    expect(pending).toContain("╭");
+    expect(pending).toContain("#1 · File");
+    expect(pending).toContain("paste-1.md");
+    expect(pending).toContain("Preparing…");
     store.completeTextFile(begun.id, {
       path: "/tmp/attachments/pastes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/11111111-1111-4111-8111-111111111111.md",
       sha256: "a".repeat(64), reference: "ref", title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: ["a", "b"],
     });
-    expect(graphics.render(100).join("\n")).toContain("#1 · File · 2 lines · 3 B");
+    expect(graphics.render(100).join("\n")).toContain("2 lines · 3 B");
     store.snapshotReady();
     expect(graphics.render(29).join("\n")).toContain("#1 · File · 2 lines · 3 B");
   });

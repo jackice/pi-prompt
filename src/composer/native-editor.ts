@@ -12,6 +12,7 @@ import { makeTextPasteRequest, wrappedPasteText } from "../attachments/text-past
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 import { AttachmentMarkers, type AttachmentRange } from "./attachment-markers.ts";
 import type { PasteMenuPort, PasteMode } from "./paste-menu.ts";
+import type { SubmissionDraftSnapshot } from "../attachments/submission.ts";
 
 export interface BandEditorSource {
   renderTitle(columns: number): string;
@@ -59,6 +60,18 @@ const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
 const PASTE_MAX_PAYLOAD = 8 * 1024 * 1024;
 const PASTE_FLUSH_MS = 1500;
+const PASTE_PREFIX_FLUSH_MS = 30;
+
+function endsWithPasteStartPrefix(data: string): boolean {
+  for (let length = Math.min(PASTE_START.length - 1, data.length); length > 0; length--) {
+    if (data.endsWith(PASTE_START.slice(0, length))) return true;
+  }
+  return false;
+}
+
+function mayContainPasteStart(data: string): boolean {
+  return data.includes(PASTE_START) || PASTE_START.startsWith(data) || endsWithPasteStartPrefix(data);
+}
 
 class AttachmentMappingError extends Error {}
 
@@ -92,6 +105,7 @@ export class BandEditor extends CustomEditor {
   private readonly cleanupUndoDigests: string[] = [];
   private readonly pasteLengthHistory = new Map<string, Map<string, number>>();
   private externalTextVersion = 0;
+  private pendingSubmissionDraft: SubmissionDraftSnapshot | undefined;
 
   constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, source: BandEditorSource) {
     super(tui, theme, keybindings, { embedWorkingStatus: true });
@@ -337,7 +351,7 @@ export class BandEditor extends CustomEditor {
     if (isKeyRelease(data)) return undefined;
     const menu = this.source.pasteMenu;
     if (menu?.active()) {
-      if (this.menuPasteCollecting || data.includes(PASTE_START) || PASTE_START.startsWith(data)) {
+      if (this.menuPasteCollecting || mayContainPasteStart(data)) {
         return this.handleMenuTerminalInput(data, menu);
       }
       const overlayFocused = typeof this.tui.hasOverlay === "function" && this.tui.hasOverlay();
@@ -388,6 +402,7 @@ export class BandEditor extends CustomEditor {
 
   override handleInput(data: string): void {
     this.clipboardImportUntil = 0;
+    this.pendingSubmissionDraft = undefined;
     if (this.bypassPasteMenu > 0) {
       this.handleObservedInput(data);
       return;
@@ -401,7 +416,11 @@ export class BandEditor extends CustomEditor {
       if (!this.source.pasteMenu.enqueueInput(data)) this.handleObservedInput(data);
       return;
     }
-    if (!this.mediaPaste.pending && !data.includes(PASTE_START)) {
+    if (!this.mediaPaste.pending && data === "\x1b" && !this.source.pasteMenu?.active()) {
+      this.handleObservedInput(data);
+      return;
+    }
+    if (!this.mediaPaste.pending && !mayContainPasteStart(data)) {
       this.handleObservedInput(data);
       return;
     }
@@ -444,7 +463,7 @@ export class BandEditor extends CustomEditor {
           this.handleNativeInput(event.type === "input" ? event.data : event.raw);
         }
         this.tui.requestRender();
-      }, PASTE_FLUSH_MS);
+      }, this.mediaPaste.inPaste ? PASTE_FLUSH_MS : PASTE_PREFIX_FLUSH_MS);
       this.mediaPasteTimer.unref();
     }
   }
@@ -490,6 +509,27 @@ export class BandEditor extends CustomEditor {
       return;
     }
     this.replayInput(raw);
+  }
+
+  takeSubmissionDraft(expandedText: string): SubmissionDraftSnapshot | undefined {
+    const draft = this.pendingSubmissionDraft;
+    this.pendingSubmissionDraft = undefined;
+    return draft?.expandedText === expandedText ? draft : undefined;
+  }
+
+  restoreSubmissionDraft(draft: SubmissionDraftSnapshot): boolean {
+    this.externalTextVersion++;
+    this.markers.remember(this.getText());
+    this.markers.clear();
+    this.nativePasteLengths.clear();
+    super.setText(draft.text);
+    this.markers.restore(draft.ranges);
+    this.observedAttachments.clear();
+    for (const id of draft.observedIds) this.observedAttachments.add(id);
+    this.markers.remember(this.getText());
+    this.moveAttachmentCursor(Math.max(0, Math.min(draft.cursor, draft.text.length)));
+    this.tui.requestRender();
+    return true;
   }
 
   private handleMenuTerminalInput(
@@ -674,6 +714,13 @@ export class BandEditor extends CustomEditor {
         probe.observe(expandedDraft, value, actualCursor, actualCursor);
         text = probe.strip(value, this.attachmentReferences()).trim();
       }
+      this.pendingSubmissionDraft = {
+        text: before,
+        expandedText: text,
+        ranges: this.markers.ranges.map(range => ({ ...range })),
+        observedIds: [...this.observedAttachments],
+        cursor: actualCursor,
+      };
       this.markers.clear();
       this.cleanupUndoDigests.length = 0;
       onSubmit?.(text);

@@ -119,6 +119,8 @@ export class MediaPasteParser {
 
   get pending(): boolean { return this.mode !== "idle" || this.tail.length > 0; }
 
+  get inPaste(): boolean { return this.mode !== "idle"; }
+
   feed(data: string): MediaPasteEvent[] {
     const events: MediaPasteEvent[] = [];
     if (!data) return events;

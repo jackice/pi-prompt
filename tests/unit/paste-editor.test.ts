@@ -3,7 +3,7 @@ import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 
 import { BandEditor, type BandEditorSource } from "../../src/composer/native-editor.ts";
-import type { PasteMenuPort } from "../../src/composer/paste-menu.ts";
+import { PasteMenuController, type PasteMenuPort } from "../../src/composer/paste-menu.ts";
 import { AttachmentStore } from "../../src/attachments/store.ts";
 import { wrappedPasteText } from "../../src/attachments/text-paste.ts";
 
@@ -96,6 +96,15 @@ describe("BandEditor paste menu integration", () => {
     expect(editor.getText()).toBe("short\ntext");
   });
 
+  it("开始标记跨 chunk 时仍由同一 parser 识别完整文本帧", () => {
+    const { editor, menu } = setup();
+    const text = Array.from({ length: 50 }, (_, index) => `line ${index}`).join("\n");
+    editor.handleInput("\x1b[20");
+    editor.handleInput("0~" + text + END);
+    expect(menu.open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text, lines: 50 }));
+    expect(editor.getText()).toBe("");
+  });
+
   it("Inline/Wrapped 通过公开 pasteToEditor 重入，bypass 不再次弹菜单", () => {
     const { editor, menu } = setup();
     const text = Array.from({ length: 12 }, (_, index) => `line ${index}`).join("\n");
@@ -155,6 +164,61 @@ describe("BandEditor paste menu integration", () => {
     expect(editor.getExpandedText()).toBe(text);
   });
 
+  it("真实控制器 Applying 期间 BandEditor 连续输入排队，回退后保持原顺序", async () => {
+    const ApplyDecision = Promise.withResolvers<"applied" | "fallback" | "cancelled">();
+    let editor!: BandEditor;
+    const applyLocalFile = vi.fn(() => ApplyDecision.promise);
+    const controller = new PasteMenuController({
+      host: {
+        openMenu: () => ({ result: Promise.resolve("local-file"), close: vi.fn() }),
+        applyLocalFile,
+      },
+      editor: {
+        applyPasteMode: (mode, text) => editor.applyPasteMode(mode, text),
+        replayInput: data => editor.replayInput(data),
+        replayMedia: (paths, raw) => editor.replayMedia(paths, raw),
+      },
+      isCurrent: () => true,
+      shouldOpen: request => request.lines >= 50,
+    });
+    const menu: PasteMenuPort = {
+      open: request => controller.open(request),
+      enqueue: request => controller.enqueue(request),
+      enqueueInput: data => controller.enqueueInput(data),
+      enqueueMedia: (paths, raw) => controller.enqueueMedia(paths, raw),
+      active: () => controller.active(),
+      escape: () => controller.escape(),
+    };
+    const tui = { mode: "fullscreen", terminal: { rows: 24, columns: 80 }, requestRender: () => {} } as unknown as TUI;
+    const theme = { borderColor: (text: string) => text, selectList: {} } as unknown as EditorTheme;
+    const keybindings = { matches: () => false } as unknown as KeybindingsManager;
+    editor = new BandEditor(tui, theme, keybindings, {
+      renderBands: () => ({ status: "" }),
+      renderTitle: () => "test",
+      prefix: () => "> ",
+      ascii: () => false,
+      pasteMenu: menu,
+      pasteToEditor: text => editor.handleInput(frame(text)),
+    });
+    const long = Array.from({ length: 50 }, (_, index) => `line ${index}`).join("\n");
+    editor.handleInput(frame(long));
+    await Promise.resolve(); await Promise.resolve();
+    expect(applyLocalFile).toHaveBeenCalledOnce();
+    expect(controller.active()).toBe(true);
+    editor.handleInput("B");
+    editor.handleInput(frame("short"));
+    expect(editor.getText()).toBe("");
+    ApplyDecision.resolve("fallback");
+    await Promise.resolve(); await Promise.resolve();
+    expect(controller.active()).toBe(false);
+    const expanded = editor.getExpandedText();
+    expect(expanded).toContain(long);
+    expect(expanded).toContain("B");
+    expect(expanded).toContain("short");
+    expect(expanded.indexOf(long)).toBeLessThan(expanded.indexOf("B"));
+    expect(expanded.indexOf("B")).toBeLessThan(expanded.indexOf("short"));
+  });
+
   it("wrapped 边界不与原文冲突（通过随机 UUID 重试）", () => {
     const text = "--- BEGIN ATTACHMENT paste-11111111-1111-4111-8111-111111111111 ---\nbody";
     const wrapped = wrappedPasteText(text, () => "22222222-2222-4222-8222-222222222222");
@@ -195,6 +259,33 @@ describe("BandEditor text-file markers", () => {
     editor.onSubmit = submit;
     editor.handleInput("\r");
     expect(submit).toHaveBeenCalledExactlyOnceWith("请分析" + REF);
+  });
+
+  it("提交后可取回草稿快照，恢复原始文本与文本文件 marker 身份", () => {
+    const items = [{ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF }];
+    const editor = fileEditor(items);
+    editor.setText("请分析");
+    editor.syncAttachments();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const expanded = "请分析" + REF;
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expanded);
+    const draft = editor.takeSubmissionDraft(expanded);
+    expect(draft).toMatchObject({
+      text: "请分析▧ #1",
+      expandedText: expanded,
+      ranges: [{ id: "f1", start: 3, end: 7, kind: "text-file" }],
+      observedIds: ["f1"],
+    });
+    expect(editor.takeSubmissionDraft(expanded)).toBeUndefined();
+    editor.setText("");
+    expect(editor.restoreSubmissionDraft(draft!)).toBe(true);
+    expect(editor.getText()).toBe("请分析▧ #1");
+    expect(editor.attachmentText()).toBe(expanded);
+    editor.handleInput("\x7f");
+    expect(editor.getText()).toBe("请分析");
+    expect(items).toEqual([]);
   });
 
   it("ASCII 回退使用 [file #N] marker 且不因 resize 改变", () => {

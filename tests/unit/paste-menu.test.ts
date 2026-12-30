@@ -33,14 +33,18 @@ function setup(options: {
   applyLocalFile?: PasteMenuHost["applyLocalFile"];
   isCurrent?: () => boolean;
   shouldOpen?: (request: TextPasteRequest) => boolean;
+  openMenu?: PasteMenuHost["openMenu"];
+  notify?: (message: string) => void;
 } = {}) {
   const host = fakeHost();
   const editor = { applyPasteMode: vi.fn(), replayInput: vi.fn(), replayMedia: vi.fn() };
   const controller = new PasteMenuController({
-    host: { ...host.host, ...(options.applyLocalFile ? { applyLocalFile: options.applyLocalFile } : {}) },
+    host: { ...host.host, ...(options.applyLocalFile ? { applyLocalFile: options.applyLocalFile } : {}),
+      ...(options.openMenu ? { openMenu: options.openMenu } : {}) },
     editor,
     isCurrent: options.isCurrent ?? (() => true),
     ...(options.shouldOpen ? { shouldOpen: options.shouldOpen } : {}),
+    ...(options.notify ? { notify: options.notify } : {}),
   });
   return { controller, editor, pending: host.pending };
 }
@@ -169,6 +173,60 @@ describe("PasteMenuController", () => {
     decision.resolve("applied");
     await flush();
     expect(f.editor.applyPasteMode).toHaveBeenCalledTimes(4);
+  });
+
+  it("Local file Applying 期间 active 仍为 true，短文本/普通输入排队并先于后续输入回放", async () => {
+    const decision = Promise.withResolvers<"applied" | "fallback" | "cancelled">();
+    const f = setup({ shouldOpen: request => request.lines >= 50, applyLocalFile: () => decision.promise });
+    const long = request(Array.from({ length: 50 }, (_, index) => `A${index}`).join("\n"));
+    expect(f.controller.open(long)).toBe(true);
+    f.pending.shift()!.resolve("local-file");
+    await flush();
+    expect(f.controller.active()).toBe(true);
+    const short = request("short");
+    expect(f.controller.open(short)).toBe(true);
+    expect(f.controller.enqueueInput("typed")).toBe(true);
+    expect(f.pending).toHaveLength(0);
+    expect(f.editor.replayInput).not.toHaveBeenCalled();
+    decision.resolve("fallback");
+    await flush();
+    expect(f.controller.active()).toBe(false);
+    expect(f.editor.applyPasteMode).toHaveBeenCalledExactlyOnceWith("inline", long.text);
+    expect(f.editor.replayInput.mock.calls).toEqual([[short.raw], ["typed"]]);
+    expect(vi.mocked(f.editor.applyPasteMode).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(f.editor.replayInput).mock.invocationCallOrder[0]!);
+  });
+
+  it("openMenu 同步异常在仍属当前会话时通知并回退 Inline，随后继续队列", async () => {
+    const notify = vi.fn();
+    const f = setup({
+      notify,
+      openMenu: () => { throw new Error("overlay unavailable"); },
+    });
+    expect(f.controller.open(request("lost"))).toBe(true);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(f.editor.applyPasteMode).toHaveBeenCalledExactlyOnceWith("inline", "lost");
+    expect(f.controller.active()).toBe(false);
+  });
+
+  it("openMenu 异步失败通知并回退 Inline；会话已切换时仅取消不注入", async () => {
+    const notify = vi.fn();
+    const rejectHost: PasteMenuHost["openMenu"] = () => ({
+      result: Promise.reject(new Error("overlay failed")),
+      close: vi.fn(),
+    });
+    const f = setup({ notify, openMenu: rejectHost });
+    expect(f.controller.open(request("lost"))).toBe(true);
+    await flush();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(f.editor.applyPasteMode).toHaveBeenCalledExactlyOnceWith("inline", "lost");
+
+    let current = true;
+    const g = setup({ notify: vi.fn(), openMenu: rejectHost, isCurrent: () => current });
+    expect(g.controller.open(request("old"))).toBe(true);
+    current = false;
+    await flush();
+    expect(g.editor.applyPasteMode).not.toHaveBeenCalled();
   });
 
   it("local-file 异步失败回退 Inline，等待期间新帧不会越过队首", async () => {

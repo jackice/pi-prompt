@@ -38,8 +38,10 @@ const SAFE_USER_ENTRY_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
-const MAX_ENTRY_BYTES = 64 * 1024;
+export const PASTE_ENTRY_MAX_BYTES = 64 * 1024;
+const MAX_ENTRY_BYTES = PASTE_ENTRY_MAX_BYTES;
 const MAX_FILES = 32;
+const MAX_USER_ENTRY_ID_BYTES = 128;
 const MAX_TITLE_BYTES = 256;
 const MAX_LINES = 16 * 1024 * 1024;
 const PASTE_STORE_PATH = /(?:^|[\\/])attachments[\\/]pastes[\\/][0-9a-f]{64}[\\/][0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.md$/;
@@ -109,23 +111,30 @@ export function isPasteAttachmentEntry(value: unknown): value is PasteAttachment
   return true;
 }
 
-function finalText(content: unknown): string | undefined {
-  if (typeof content === "string") return content;
+function finalTextBlocks(content: unknown): readonly string[] | undefined {
+  if (typeof content === "string") return [content];
   if (!Array.isArray(content)) return undefined;
-  let text = "";
+  const blocks: string[] = [];
   for (const block of content) {
     if (!isPlainRecord(block)) continue;
-    if (block.type === "text" && typeof block.text === "string") text += block.text;
+    if (block.type === "text" && typeof block.text === "string") blocks.push(block.text);
   }
-  return text;
+  return blocks;
+}
+
+export function pasteAttachmentEntryBytes(
+  files: readonly PasteFileItemV1[],
+  userEntryId = "x".repeat(MAX_USER_ENTRY_ID_BYTES),
+): number {
+  return Buffer.byteLength(JSON.stringify({ version: 1, userEntryId, files }), "utf8");
 }
 
 export function buildPasteAttachmentEntry(input: BuildPasteAttachmentInput): PasteAttachmentEntryV1 | undefined {
   if (!SAFE_USER_ENTRY_ID.test(input.userEntryId)) return undefined;
   const fileIds = input.snapshot.fileIds ?? [];
   if (fileIds.length === 0 || fileIds.length > MAX_FILES) return undefined;
-  const text = finalText(input.finalContent);
-  if (text === undefined) return undefined;
+  const blocks = finalTextBlocks(input.finalContent);
+  if (blocks === undefined) return undefined;
   const draftById = new Map(input.drafts.map((item) => [item.id, item] as const));
   const seen = new Set<string>();
   const files: PasteFileItemV1[] = [];
@@ -146,7 +155,7 @@ export function buildPasteAttachmentEntry(input: BuildPasteAttachmentInput): Pas
       reference: draft.reference,
     });
     if (!item) return undefined;
-    if (!text.includes(item.reference)) return undefined;
+    if (!blocks.some((block) => block.includes(item.reference))) return undefined;
     files.push(item);
   }
   const entry: PasteAttachmentEntryV1 = { version: 1, userEntryId: input.userEntryId, files };

@@ -122,14 +122,18 @@ export class AttachmentGraphics {
     if (this.closed || this.closing) return;
     const revision = ++this.revision;
     this.checkingTerminal = true;
-    const facts = this.configuration.enabled && this.tui?.renderNow !== undefined && this.unsubscribeInput !== undefined
+    const mediaSources = this.store.previewSources();
+    const shouldProbe = this.configuration.enabled && mediaSources.length > 0 &&
+      this.tui?.renderNow !== undefined && this.unsubscribeInput !== undefined;
+    const facts = shouldProbe
       ? await probeAttachmentTerminal(this.settingsGetter())
       : { enabled: false, reason: !this.configuration.enabled ? "preview-disabled"
+        : mediaSources.length === 0 ? "text-only"
         : this.unsubscribeInput === undefined ? "terminal-input-observer-unavailable" : "synchronous-render-unavailable", attachment: undefined };
     if (this.closed || this.closing || revision !== this.revision) return;
     // 探测到身份变化之后旧客户端已不可确认，不能用旧facts补发清理。
     this.facts = facts;
-    try { await this.preview.reconcile(facts.enabled ? this.store.previewSources() : [], facts); }
+    try { await this.preview.reconcile(facts.enabled ? mediaSources : [], facts); }
     finally {
       if (revision === this.revision) {
         this.checkingTerminal = false;
@@ -180,13 +184,21 @@ export class AttachmentGraphics {
       const borderToken = (item: DraftAttachment): ThemeColor => item.id === selectedId && item.status !== "reserved" ? "borderAccent" : "border";
       const state = (item: DraftAttachment) => item.status === "preparing" ? "准备中"
         : item.status === "failed" ? "准备失败" : item.status === "reserved" ? "等待提交确认" : "";
-      const fileFooter = (item: DraftAttachment): string => {
-        if (item.status === "preparing") return "Preparing…";
-        if (item.status === "failed") return `Failed · ${item.error?.message ?? "粘贴文件写入失败。"}`;
+      const fileFooterParts = (item: DraftAttachment): readonly string[] => {
+        if (item.status === "preparing") return ["Preparing…"];
+        if (item.status === "failed") return [`Failed · ${item.error?.message ?? "粘贴文件写入失败。"}`];
         return [item.lines === undefined ? "" : `${item.lines} lines`, item.bytes === undefined ? "" : formatPasteByteSize(item.bytes)]
-          .filter(Boolean).join(" · ");
+          .filter(Boolean);
       };
-      const fileDetail = (item: DraftAttachment): string => [`#${item.ordinal} · File`, fileFooter(item)].filter(Boolean).join(" · ");
+      const fileFooter = (item: DraftAttachment): string => fileFooterParts(item).join(" · ");
+      const fileDetail = (item: DraftAttachment): string => {
+        const parts = [`#${item.ordinal} · File`, ...fileFooterParts(item)];
+        for (let count = parts.length; count > 1; count -= 1) {
+          const candidate = parts.slice(0, count).join(" · ");
+          if (visibleWidth(candidate) <= columnsAvailable) return candidate;
+        }
+        return parts[0]!;
+      };
       const appendText = () => {
         const count = Math.min(items.length, limit - (items.length > limit ? 1 : 0));
         for (let index = 0; index < count; index++) {
@@ -196,7 +208,9 @@ export class AttachmentGraphics {
             ? fileDetail(item)
             : [`${item.kind === "video-contact-sheet" ? "▷" : "▧"} #${item.ordinal}`,
               item.width && item.height ? `${item.width}×${item.height}` : "", state(item), item.error?.message].filter(Boolean).join(" · ");
-          lines.push(color(item.id === selectedId && item.status !== "reserved" ? "accent" : item.status === "failed" ? "error" : "muted", text(detail)));
+          const tone = item.id === selectedId && item.status !== "reserved" ? "accent"
+            : item.status === "failed" ? "error" : item.status === "preparing" ? "warning" : "muted";
+          lines.push(color(tone, text(detail)));
         }
         if (count < items.length) lines.push(text(`+${items.length - count} 个附件`));
       };
@@ -205,14 +219,24 @@ export class AttachmentGraphics {
       const groups = Math.ceil(items.length / columns);
       const rowsPerGroup = Math.floor(limit / groups);
       const pictureRows = Math.min(this.configuration.maxHeightCells, Math.max(0, rowsPerGroup - 2));
-      if (this.closing || this.checkingTerminal || !this.facts.enabled || !this.configuration.enabled || columnsAvailable < 30 || pictureRows < 1) {
+      const allText = items.length > 0 && items.every(item => item.kind === "text-file");
+      const imagesReady = this.facts.enabled && !this.checkingTerminal && this.configuration.enabled;
+      const canCards = !this.closing && this.configuration.enabled && columnsAvailable >= 30 && pictureRows >= 1 &&
+        (allText || imagesReady);
+      if (!canCards) {
         appendText();
       } else {
         const slotWidth = Math.min(this.configuration.maxWidthCells + 2, Math.floor((columnsAvailable - (columns - 1)) / columns));
         const imageWidth = slotWidth - 2;
         const rule = (item: DraftAttachment, value: string, top: boolean) => {
           const label = text(` ${value} `, imageWidth);
-          return color(borderToken(item), `${top ? "╭" : "╰"}${label}${"─".repeat(imageWidth - visibleWidth(label))}${top ? "╮" : "╯"}`);
+          const edgeTone = borderToken(item);
+          const labelTone = !top && item.kind === "text-file"
+            ? item.status === "preparing" ? "warning" : item.status === "failed" ? "error" : edgeTone
+            : edgeTone;
+          return color(edgeTone, top ? "╭" : "╰") +
+            color(labelTone, label) +
+            color(edgeTone, `${"─".repeat(imageWidth - visibleWidth(label))}${top ? "╮" : "╯"}`);
         };
         for (let offset = 0; offset < items.length; offset += columns) {
           const group = items.slice(offset, offset + columns);
@@ -251,7 +275,9 @@ export class AttachmentGraphics {
               }
               const message = row === 0 ? text(item.status === "failed" ? item.error?.message ?? state(item) : state(item), imageWidth) : "";
               const padding = imageWidth - visibleWidth(message);
-              return edge + " ".repeat(Math.floor(padding / 2)) + color(item.status === "failed" ? "error" : "muted", message) + " ".repeat(Math.ceil(padding / 2)) + edge;
+              return edge + " ".repeat(Math.floor(padding / 2)) +
+                color(item.status === "failed" ? "error" : item.status === "preparing" ? "warning" : "muted", message) +
+                " ".repeat(Math.ceil(padding / 2)) + edge;
             }).join(" "));
           }
           lines.push(group.map(item => rule(item, item.kind === "text-file"

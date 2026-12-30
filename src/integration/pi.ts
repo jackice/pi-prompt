@@ -41,7 +41,7 @@ import { resolvePredictionAnchor } from "../prediction/anchor.ts";
 import { AttachmentStore } from "../attachments/store.ts";
 import { prepareLocalAttachment } from "../attachments/input.ts";
 import { isVideoPath, prepareVideoContactSheet } from "../attachments/video.ts";
-import { AttachmentCommands, describeAttachment } from "../attachments/commands.ts";
+import { ATTACHMENT_WIDGET_KEY, AttachmentCommands, describeAttachment } from "../attachments/commands.ts";
 import { AttachmentGraphics } from "../attachments/widget.ts";
 import { AttachmentSubmission } from "../attachments/submission.ts";
 import { formatPasteTitle, shouldShowPasteMenu, type TextPasteRequest } from "../attachments/text-paste.ts";
@@ -51,6 +51,7 @@ import {
   PasteMenuController,
   type PasteMenuHandle,
   type PasteMenuPort,
+  type PasteMenuResult,
   type PasteMode,
 } from "../composer/paste-menu.ts";
 
@@ -93,6 +94,8 @@ interface Runtime {
   attachments?: AttachmentCommands;
   attachmentStore?: AttachmentStore;
   attachmentSubmission?: AttachmentSubmission;
+  pastePreview?: AttachmentGraphics | undefined;
+  pastePreviewUnsubscribe?: (() => void) | undefined;
   pasteMenu?: PasteMenuController | undefined;
   terminalInputUnsubscribe?: (() => void) | undefined;
   editor?: BandEditor | undefined;
@@ -371,6 +374,7 @@ export class PromptExtension {
         "warning",
       );
     }
+    const pasteReady = runtime.config.paste.enabled && runtime.config.shape !== "native" && editorAvailable;
     const storeReady = (runtime.config.attachments.enabled || runtime.config.paste.enabled) &&
       runtime.config.shape !== "native" && editorAvailable;
     if (storeReady) {
@@ -381,7 +385,13 @@ export class PromptExtension {
           : prepareLocalAttachment(path, signal, runtime.config.attachments.maxImageBytes),
       });
       runtime.attachmentStore = store;
-      runtime.attachmentSubmission = new AttachmentSubmission(store, this.pi, () => runtime.scheduler.requestThrottled());
+      runtime.attachmentSubmission = new AttachmentSubmission(store, this.pi, () => runtime.scheduler.requestThrottled(), {
+        agentDir: getAgentDir(),
+        draft: {
+          take: expandedText => runtime.editor?.takeSubmissionDraft(expandedText),
+          restore: snapshot => runtime.editor?.restoreSubmissionDraft(snapshot) ?? false,
+        },
+      });
       if (attachmentsReady) {
         const graphics = new AttachmentGraphics(store, ctx, () => this.pi.getSettings?.().terminal ?? {},
           runtime.config.attachments.preview, () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; },
@@ -389,14 +399,19 @@ export class PromptExtension {
           });
         runtime.attachments = new AttachmentCommands(store, ctx,
           () => { runtime.editor?.syncAttachments(); runtime.scheduler.requestThrottled(); }, tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
-      } else {
-        store.subscribe(() => {
+      } else if (pasteReady) {
+        const graphics = new AttachmentGraphics(store, ctx, () => this.pi.getSettings?.().terminal ?? {},
+          runtime.config.attachments.preview, () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; },
+          { status: () => runtime.attachmentSubmission?.status() ?? "无待确认提交", describe: describeAttachment });
+        runtime.pastePreview = graphics;
+        runtime.pastePreviewUnsubscribe = store.subscribe(() => {
           runtime.editor?.syncAttachments();
+          void graphics.refresh();
           runtime.scheduler.requestThrottled();
         });
+        ctx.ui.setWidget(ATTACHMENT_WIDGET_KEY, (tui, theme) => graphics.factory(tui, theme), { placement: "aboveEditor" });
       }
     }
-    const pasteReady = runtime.config.paste.enabled && runtime.config.shape !== "native" && editorAvailable;
     if ((attachmentsReady || pasteReady) && typeof ctx.ui.onTerminalInput === "function") {
       const unsubscribe = ctx.ui.onTerminalInput(data => {
         const editor = runtime.editor;
@@ -417,6 +432,15 @@ export class PromptExtension {
     if (!runtime) return;
     this.runtime = undefined;
     runtime.pasteMenu?.dispose();
+    runtime.pastePreviewUnsubscribe?.();
+    runtime.pastePreviewUnsubscribe = undefined;
+    runtime.pastePreview?.retire();
+    if (runtime.pastePreview) {
+      const preview = runtime.pastePreview;
+      runtime.pastePreview = undefined;
+      void preview.close(quit);
+      try { runtime.ctx.ui.setWidget(ATTACHMENT_WIDGET_KEY, undefined); } catch { /* 宿主正在重置 */ }
+    }
     runtime.terminalInputUnsubscribe?.();
     runtime.terminalInputUnsubscribe = undefined;
     runtime.editor?.cancelMediaInput();
@@ -458,20 +482,28 @@ export class PromptExtension {
       if (doneFn) doneFn(mode);
       else pending = { mode };
     };
-    const result = ctx.ui.custom<PasteMode | undefined>((tui, theme, keybindings, done) => {
-      doneFn = done;
-      if (pending) {
-        const pendingMode = pending.mode;
-        pending = undefined;
-        done(pendingMode);
-      }
-      return new PasteMenuComponent(theme, keybindings, {
-        request,
-        ascii: runtime.config.icons === "ascii",
-        rows: () => tui.terminal.rows,
-        done: mode => close(mode),
-      });
-    }, { overlay: true, blocked: { kind: "question", message: "Choose paste mode" } }).catch(() => undefined);
+    let result: Promise<PasteMenuResult>;
+    try {
+      result = ctx.ui.custom<PasteMode | undefined>((tui, theme, keybindings, done) => {
+        doneFn = done;
+        if (pending) {
+          const pendingMode = pending.mode;
+          pending = undefined;
+          done(pendingMode);
+        }
+        return new PasteMenuComponent(theme, keybindings, {
+          request,
+          ascii: runtime.config.icons === "ascii",
+          rows: () => tui.terminal.rows,
+          done: mode => close(mode),
+        });
+      }, { overlay: true, blocked: { kind: "question", message: "Choose paste mode" } }).then(
+        mode => mode,
+        () => ({ failed: true as const }),
+      );
+    } catch {
+      result = Promise.resolve({ failed: true as const });
+    }
     return { result, close };
   }
 
@@ -490,7 +522,14 @@ export class PromptExtension {
         bytes: request.bytes,
         previewLines: pastePreviewLines(request.text),
       });
-    } catch {
+    } catch (error) {
+      if (!stillCurrent()) return "cancelled";
+      const limit = error && typeof error === "object" && "code" in error && error.code === "PASTE_LIMIT";
+      runtime.ctx.ui.notify(
+        limit ? "粘贴文件数量已达上限（32），已回退为 Inline；原文已保留。" : "无法创建粘贴文件，已回退为 Inline；原文已保留。",
+        "warning",
+      );
+      runtime.scheduler.requestThrottled();
       return "fallback";
     }
     try {
@@ -512,12 +551,20 @@ export class PromptExtension {
         bytes: saved.bytes,
         previewLines: saved.previewLines,
       });
-      if (!completed) return "cancelled";
+      if (!completed) {
+        try { store.discard(begun.id); } catch { /* 会话已关闭 */ }
+        if (!stillCurrent()) return "cancelled";
+        runtime.ctx.ui.notify("粘贴文件写入期间草稿引用已移除，已回退为 Inline；原文已保留。", "warning");
+        runtime.scheduler.requestThrottled();
+        return "fallback";
+      }
       runtime.scheduler.requestThrottled();
       return "applied";
     } catch {
       try { store.failTextFile(begun.id, "粘贴文件写入失败。"); } catch { /* 会话已关闭 */ }
       try { store.discard(begun.id); } catch { /* 会话已关闭 */ }
+      if (!stillCurrent()) return "cancelled";
+      runtime.ctx.ui.notify("粘贴文件写入失败，已回退为 Inline；原文已保留。", "warning");
       runtime.scheduler.requestThrottled();
       return "fallback";
     }
@@ -595,6 +642,7 @@ export class PromptExtension {
         isCurrent: () => this.runtime === runtime && sameSession(runtime.ctx, ctx) &&
           runtime.editor === editor && runtime.ctx.sessionManager.getSessionId() === runtime.sessionId,
         shouldOpen: request => shouldShowPasteMenu(request, runtime.config.paste),
+        notify: () => ctx.ui.notify("粘贴菜单不可用，已回退为 Inline。", "warning"),
       }) : undefined;
       return editor;
     };

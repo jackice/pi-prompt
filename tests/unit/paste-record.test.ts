@@ -77,6 +77,25 @@ describe("buildPasteAttachmentEntry", () => {
       .toMatchObject({ userEntryId: "user-2" });
   });
 
+  it("拒绝跨 text block 拼接引用，必须单个 block 包含完整引用", () => {
+    const split = Math.floor(REF.length / 2);
+    expect(buildPasteAttachmentEntry({
+      userEntryId: "u", snapshot, drafts: [draft()],
+      finalContent: [
+        { type: "text", text: REF.slice(0, split) },
+        { type: "image", mimeType: "image/png", data: "aGVsbG8=" },
+        { type: "text", text: REF.slice(split) },
+      ],
+    })).toBeUndefined();
+    expect(buildPasteAttachmentEntry({
+      userEntryId: "u", snapshot, drafts: [draft()],
+      finalContent: [
+        { type: "text", text: REF.slice(0, split) },
+        { type: "text", text: REF.slice(split) },
+      ],
+    })).toBeUndefined();
+  });
+
   it("引用缺失、草稿元数据不一致或无文本文件时不生成记录", () => {
     expect(buildPasteAttachmentEntry({ userEntryId: "u", snapshot, drafts: [draft()], finalContent: "no reference" })).toBeUndefined();
     expect(buildPasteAttachmentEntry({ userEntryId: "u", snapshot, drafts: [draft({ path: PATH + ".x" })], finalContent: REF })).toBeUndefined();

@@ -33,7 +33,7 @@
     "bench": "tsx scripts/bench.ts"
   },
   "dependencies": {
-    "@jackice/pi-ui": "^0.11.6"
+    "@jackice/pi-ui": "^0.11.12"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

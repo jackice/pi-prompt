@@ -68,6 +68,19 @@ describe("AttachmentStore text-file entries", () => {
     expect(snapshot.fileIds).toEqual([begun.id]);
   });
 
+  it("写入期间 marker 被移除后不能通过 Undo 恢复为无任务的 Preparing", () => {
+    const s = store();
+    const begun = s.beginTextFile(file());
+    expect(s.remove(begun.id)).toBe(true);
+    expect(s.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/" + "a".repeat(64) + `/${begun.id}.md`,
+      sha256: "a".repeat(64), reference: "ref", title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: [],
+    })).toBe(false);
+    expect(s.discard(begun.id)).toBe(true);
+    expect(s.restore(begun.id)).toBe(false);
+    expect(s.list()).toEqual([]);
+  });
+
   it("写入失败后 discard 永久移除，不进入 Undo 归档", () => {
     const s = store();
     const begun = s.beginTextFile(file());

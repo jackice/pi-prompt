@@ -134,6 +134,20 @@ def main():
         # Inline via Esc
         host.paste(lines)
         host.wait_menu(0)
+        host.tmux("resize-window", "-t", "0:0", "-x", "39", "-y", "20")
+        until = time.monotonic() + 5
+        compact = ""
+        while time.monotonic() < until:
+            compact = host.screen()
+            if "Wrapped block" in compact and "Attach as a wrapped block" not in compact:
+                break
+            time.sleep(0.05)
+        assert "Wrapped block" in compact and "Attach as a wrapped block" not in compact, compact
+        host.tmux("resize-window", "-t", "0:0", "-x", "100", "-y", "30")
+        until = time.monotonic() + 5
+        while time.monotonic() < until and "Attach as a wrapped block" not in host.screen():
+            time.sleep(0.05)
+        assert "Attach as a wrapped block" in host.screen(), host.screen()
         host.tmux("send-keys", "Escape")
         host.wait_menu_closed()
         time.sleep(0.25)
@@ -193,6 +207,28 @@ def main():
         while time.monotonic() < until and not ("▧ #1" in host.screen() or "[file #1]" in host.screen()):
             time.sleep(0.05)
         assert "▧ #1" in host.screen() or "[file #1]" in host.screen(), host.screen()
+        until = time.monotonic() + 5
+        card = ""
+        while time.monotonic() < until:
+            card = host.screen()
+            if "#1 · File" in card and "paste-1.md" in card:
+                break
+            time.sleep(0.05)
+        assert "#1 · File" in card and "paste-1.md" in card, card
+        host.tmux("resize-window", "-t", "0:0", "-x", "29", "-y", "20")
+        until = time.monotonic() + 5
+        narrow = ""
+        while time.monotonic() < until:
+            narrow = host.screen()
+            if "#1 · File · 50 lines" in narrow and "paste-1.md" not in narrow:
+                break
+            time.sleep(0.05)
+        assert "#1 · File · 50 lines" in narrow and "paste-1.md" not in narrow, narrow
+        host.tmux("resize-window", "-t", "0:0", "-x", "100", "-y", "30")
+        until = time.monotonic() + 5
+        while time.monotonic() < until and "paste-1.md" not in host.screen():
+            time.sleep(0.05)
+        assert "#1 · File" in host.screen() and "paste-1.md" in host.screen(), host.screen()
         user = host.submit(0)
         text = user["content"]["text"]
         assert text.strip() == draft.strip(), (text, draft)

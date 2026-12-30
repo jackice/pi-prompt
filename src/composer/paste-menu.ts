@@ -49,8 +49,14 @@ export interface PasteMenuPort {
   escape(): void;
 }
 
+export interface PasteMenuFailure {
+  readonly failed: true;
+}
+
+export type PasteMenuResult = PasteMode | undefined | PasteMenuFailure;
+
 export interface PasteMenuHandle {
-  readonly result: Promise<PasteMode | undefined>;
+  readonly result: Promise<PasteMenuResult>;
   close(result: PasteMode | undefined): void;
 }
 
@@ -64,6 +70,7 @@ export interface PasteMenuDependencies {
   readonly editor: PasteEditor;
   readonly isCurrent: () => boolean;
   readonly shouldOpen?: (request: TextPasteRequest) => boolean;
+  readonly notify?: (message: string) => void;
   readonly maxPendingFrames?: number;
   readonly maxPendingBytes?: number;
 }
@@ -81,6 +88,7 @@ export class PasteMenuController {
   private readonly editor: PasteEditor;
   private readonly isCurrent: () => boolean;
   private readonly shouldOpen: ((request: TextPasteRequest) => boolean) | undefined;
+  private readonly notify: ((message: string) => void) | undefined;
   private readonly maxPendingFrames: number;
   private readonly maxPendingBytes: number;
   private queue: QueueItem[] = [];
@@ -96,12 +104,18 @@ export class PasteMenuController {
     this.editor = dependencies.editor;
     this.isCurrent = dependencies.isCurrent;
     this.shouldOpen = dependencies.shouldOpen;
+    this.notify = dependencies.notify;
     this.maxPendingFrames = dependencies.maxPendingFrames ?? DEFAULT_MAX_PENDING_FRAMES;
     this.maxPendingBytes = dependencies.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
   }
 
-  active(): boolean {
+  /** 菜单是否实际可见；Applying 期间 overlay 已关闭，但粘贴事务仍占用输入顺序。 */
+  visible(): boolean {
     return this.currentRequest !== undefined || this.activeHandle !== undefined;
+  }
+
+  active(): boolean {
+    return this.visible() || this.applying || this.applyingRequest !== undefined;
   }
 
   /** 菜单打开前的唯一入口；返回 false 时调用方按原生粘贴处理。 */
@@ -174,19 +188,33 @@ export class PasteMenuController {
   private start(request: TextPasteRequest): void {
     const token = ++this.token;
     this.currentRequest = request;
-    const handle = this.host.openMenu(request);
+    let handle: PasteMenuHandle;
+    try {
+      handle = this.host.openMenu(request);
+    } catch (error) {
+      if (token !== this.token) return;
+      this.currentRequest = undefined;
+      this.fallbackInline(request);
+      return;
+    }
     this.activeHandle = handle;
     handle.result.then(
-      (mode) => this.complete(token, handle, mode),
-      () => this.complete(token, handle, undefined),
+      (result) => this.complete(token, handle, result),
+      () => this.complete(token, handle, { failed: true }),
     );
   }
 
-  private complete(token: number, handle: PasteMenuHandle, mode: PasteMode | undefined): void {
+  private complete(token: number, handle: PasteMenuHandle, result: PasteMenuResult): void {
     if (token !== this.token || this.activeHandle !== handle) return;
     const request = this.currentRequest;
     this.activeHandle = undefined;
     this.currentRequest = undefined;
+    if (isMenuFailure(result)) {
+      if (request) this.fallbackInline(request);
+      else this.processQueue();
+      return;
+    }
+    const mode = result;
     if (mode === undefined || request === undefined || !this.isCurrent()) {
       this.processQueue();
       return;
@@ -216,6 +244,16 @@ export class PasteMenuController {
       return;
     }
     this.editor.applyPasteMode(mode, request.text);
+    this.processQueue();
+  }
+
+  private fallbackInline(request: TextPasteRequest): void {
+    if (!this.isCurrent()) {
+      this.processQueue();
+      return;
+    }
+    this.notify?.("粘贴菜单不可用，已回退为 Inline。");
+    this.editor.applyPasteMode("inline", request.text);
     this.processQueue();
   }
 
@@ -292,6 +330,10 @@ export class PasteMenuController {
     return this.frameCount() + 1 > this.maxPendingFrames ||
       this.queuedBytes() + bytes > this.maxPendingBytes;
   }
+}
+
+function isMenuFailure(result: PasteMenuResult): result is PasteMenuFailure {
+  return typeof result === "object" && result !== null && "failed" in result && result.failed === true;
 }
 
 export interface PasteMenuKeybindings {

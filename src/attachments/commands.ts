@@ -15,7 +15,8 @@ export interface AttachmentGraphicsCommands {
   status?(): string;
 }
 
-const KEY = "pi-prompt:attachments";
+export const ATTACHMENT_WIDGET_KEY = "pi-prompt:attachments";
+const KEY = ATTACHMENT_WIDGET_KEY;
 const USAGE = '用法: /prompt-attach add "<path>" | list | remove <#n|id> | clear | retry <#n|id> | status | send | discard-unconfirmed';
 
 export interface AttachmentSubmissionCommands {

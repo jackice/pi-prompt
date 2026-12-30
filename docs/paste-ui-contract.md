@@ -71,7 +71,7 @@ Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- 
 ```
 
 - 文件保存原始 UTF-8 文本，不要求 Markdown；不记录正文到诊断日志。
-- 文件卡片：`#N · File`，正文首行展示别名 `paste-N.md`，最多三行有界预览（省略符计入其中一行），footer 展示行数与大小；窄屏/无图形协议降级为 `#N · File · N lines · <size>`。
+- 文件卡片：`#N · File`，正文首行展示别名 `paste-N.md`，最多三行有界预览（省略符计入其中一行），footer 展示行数与大小；窄屏降级为 `#N · File · N lines · <size>` 并按宽度从右侧逐段省略；无图形协议时仍显示纯文本卡片，不触发 Kitty 探测或上传。
 - 准备中显示 `Preparing…`；失败回退 Inline。文本文件不进入 `Image[]`、图片数量限制、视觉能力 gate 或 Kitty 图像预览。
 - 删除 marker 解除草稿引用；Undo 可恢复引用，文件不立即删除。已提交文件视为不可变，保留至用户显式清理。
 

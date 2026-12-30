@@ -6,7 +6,8 @@
 - Route text pastes through the existing single MediaPasteParser with a `text-paste` event, scoped `pasteToEditor` bypass guard, session/editor checks, and a bounded 4-frame / 8 MiB FIFO.
 - Add controlled local paste files under agentDir with atomic publish, 0700/0600 permissions, reference serialization, sha256 verification, text-file markers, bounded previews, and non-image submission/evidence handling.
 - Extend attachment snapshots and evidence with `pi-prompt.pastes` version 1 metadata while leaving `pi-prompt.attachments` unchanged; add mixed media/text tests and real Pi PTY coverage.
-- Test suite: 909 unit tests (1 skipped).
+- Harden paste lifecycle: keep Applying in FIFO scheduling, fall back Inline on menu failure, restore draft markers after rejected file validation, validate controlled store ancestors and non-regular files, enforce complete single-block references and the 64 KiB evidence budget, and render text-file cards without Kitty graphics.
+- Test suite: 926 unit tests (1 skipped).
 
 ## 0.7.1 — 2026-12-29
 

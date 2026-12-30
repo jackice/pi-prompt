@@ -7,9 +7,9 @@ import { createExtension } from "../../src/integration/pi.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); delete process.env.PI_CODING_AGENT_DIR; });
-function harness(enabled = true, shape: "band" | "native" = "band") {
+function harness(enabled = true, shape: "band" | "native" = "band", paste = true) {
   const dir = mkdtempSync(join(tmpdir(), "pi-attach-runtime-")); dirs.push(dir); process.env.PI_CODING_AGENT_DIR = dir;
-  writeFileSync(join(dir, "pi-prompt.json"), JSON.stringify({ shape, attachments: { enabled } }));
+  writeFileSync(join(dir, "pi-prompt.json"), JSON.stringify({ shape, paste: { enabled: paste }, attachments: { enabled } }));
   const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
   const commands = new Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<void> }>();
   const notify = vi.fn(); const setWidget = vi.fn();
@@ -37,9 +37,17 @@ test("native shape 无法安全预检时停用附件并提示原因", async () =
   h.emit("session_shutdown");
 });
 
-test("禁用附件不会安装widget，管理命令明确不可用", async () => {
-  const h = harness(false);
+test("禁用附件且禁用粘贴不会安装widget，管理命令明确不可用", async () => {
+  const h = harness(false, "band", false);
   expect(h.setWidget).not.toHaveBeenCalled();
+  await h.command("add a.png");
+  expect(h.notify.mock.calls.at(-1)?.[0]).toContain("未启用");
+  h.emit("session_shutdown");
+});
+
+test("禁用附件但启用粘贴时安装独立文本预览widget，管理命令仍不可用", async () => {
+  const h = harness(false, "band", true);
+  expect(h.setWidget).toHaveBeenCalledWith("pi-prompt:attachments", expect.any(Function), { placement: "aboveEditor" });
   await h.command("add a.png");
   expect(h.notify.mock.calls.at(-1)?.[0]).toContain("未启用");
   h.emit("session_shutdown");
