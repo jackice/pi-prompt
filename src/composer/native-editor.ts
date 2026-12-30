@@ -12,7 +12,7 @@ import { makeTextPasteRequest, wrappedPasteText } from "../attachments/text-past
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 import { AttachmentMarkers, type AttachmentRange } from "./attachment-markers.ts";
 import type { PasteMenuPort, PasteMode } from "./paste-menu.ts";
-import type { SubmissionDraftSnapshot } from "../attachments/submission.ts";
+import type { SubmissionDraftRange, SubmissionDraftSnapshot } from "../attachments/submission.ts";
 
 export interface BandEditorSource {
   renderTitle(columns: number): string;
@@ -550,19 +550,63 @@ export class BandEditor extends CustomEditor {
   }
 
   restoreSubmissionDraft(draft: SubmissionDraftSnapshot): boolean {
+    const currentRaw = this.getText();
+    const currentExpanded = super.getExpandedText();
+    const base = draft.baseText ?? "";
+    const conflict = currentRaw.length > 0 && currentRaw !== base &&
+      currentRaw !== draft.text && currentRaw !== draft.expandedText;
+    if (!conflict) {
+      this.applyRestoredDraft(draft.text, draft.ranges.map(range => ({ ...range })), draft.observedIds, draft.cursor);
+      return true;
+    }
+    const currentObserved = [...this.observedAttachments];
+    let currentRanges: SubmissionDraftRange[] = [];
+    try {
+      currentRanges = this.expandedAttachmentRanges(currentRaw);
+    } catch {
+      currentRanges = [];
+    }
+    let currentCursor = this.cursorOffset();
+    try {
+      currentCursor = this.expandedDraftCursor(currentRaw, currentCursor);
+    } catch {
+      currentCursor = this.cursorOffset();
+    }
+    const separator = draft.text.length === 0 || currentExpanded.length === 0 ||
+      draft.text.endsWith("\n") || currentExpanded.startsWith("\n") ? "" : "\n";
+    const offset = draft.text.length + separator.length;
+    const merged = draft.text + separator + currentExpanded;
+    this.applyRestoredDraft(
+      merged,
+      [
+        ...draft.ranges.map(range => ({ ...range })),
+        ...currentRanges.map(range => ({ ...range, start: range.start + offset, end: range.end + offset })),
+      ],
+      [...draft.observedIds, ...currentObserved],
+      offset + currentCursor,
+    );
+    return true;
+  }
+
+  private applyRestoredDraft(
+    text: string,
+    ranges: readonly SubmissionDraftRange[],
+    observedIds: readonly string[],
+    cursor: number,
+  ): void {
+    const currentRaw = this.getText();
     this.externalTextVersion++;
-    this.markers.remember(this.getText());
+    this.markers.remember(currentRaw);
     this.markers.clear();
     this.nativePasteLengths.clear();
-    super.setText(draft.text);
+    super.setText(text);
     const restored = this.getText();
-    this.markers.restore(draft.ranges.map(range => ({ ...range })));
+    this.markers.restore(ranges);
     this.observedAttachments.clear();
-    for (const id of draft.observedIds) this.observedAttachments.add(id);
+    for (const id of observedIds) this.observedAttachments.add(id);
     this.markers.remember(restored);
-    this.moveAttachmentCursor(Math.max(0, Math.min(draft.cursor, restored.length)));
+    this.moveAttachmentCursor(Math.max(0, Math.min(cursor, restored.length)));
     this.tui.requestRender();
-    return true;
   }
 
   private handleMenuTerminalInput(
@@ -753,6 +797,7 @@ export class BandEditor extends CustomEditor {
         ranges: expandedRanges.map(range => ({ ...range })),
         observedIds: [...this.observedAttachments],
         cursor: this.expandedDraftCursor(before, actualCursor),
+        baseText: this.getText(),
       };
       this.markers.clear();
       this.cleanupUndoDigests.length = 0;

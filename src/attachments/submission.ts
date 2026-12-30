@@ -23,6 +23,8 @@ export interface SubmissionDraftSnapshot {
   readonly ranges: readonly SubmissionDraftRange[];
   readonly observedIds: readonly string[];
   readonly cursor: number;
+  /** 提交完成时的编辑器文本；用于区分同会话内校验期间产生的新输入。 */
+  readonly baseText?: string;
 }
 
 export interface SubmissionDraftPort {
@@ -80,6 +82,12 @@ function digest(content: unknown): string | undefined {
 
 function inputDigest(text: string, images: readonly Image[]): string {
   return digest([{ type: "text", text }, ...images])!;
+}
+
+function mergeFallbackText(original: string, current: string): string {
+  if (current.length === 0 || current === original) return original;
+  const separator = original.length === 0 || original.endsWith("\n") || current.startsWith("\n") ? "" : "\n";
+  return original + separator + current;
 }
 
 // 按有界块和行读取，不将整份会话历史加载到内存。
@@ -240,7 +248,8 @@ export class AttachmentSubmission {
       this.store.settle(snapshot, "not-delivered");
       this.#notify(ctx, failureMessage ?? "粘贴文件缺失或已变化，本次提交已阻止；请恢复文件或移除引用后重试。");
       if (!(draft && this.#draft?.restore(draft)) && typeof ctx.ui.setEditorText === "function") {
-        ctx.ui.setEditorText(event.text);
+        const current = typeof ctx.ui.getEditorText === "function" ? ctx.ui.getEditorText() : "";
+        ctx.ui.setEditorText(mergeFallbackText(event.text, current));
       }
       this.onChange();
       return { action: "handled" };

@@ -231,6 +231,86 @@ describe("text-file attachment submission", () => {
     });
   });
 
+  it("真实 BandEditor 异步校验失败时保留期间输入的新草稿", async () => {
+    const agentDir = await mkdtemp(join(tmpdir(), "paste-band-conflict-"));
+    cleanups.push(() => rm(agentDir, { recursive: true, force: true }));
+    const ctx = {
+      hasUI: true, isIdle: () => true, model: { input: ["text", "image"] },
+      ui: { notify: vi.fn(), confirm: vi.fn(async () => true), getEditorText: vi.fn(() => ""), setEditorText: vi.fn() },
+      sessionManager: {
+        getSessionId: () => "session-1", getLeafId: () => null,
+        getEntries: () => [], getBranch: () => [],
+        getSessionFile: () => join(agentDir, "session.jsonl"),
+      },
+    } as unknown as ExtensionContext;
+    const pi = { sendUserMessage: vi.fn(), appendEntry: vi.fn() } as unknown as ExtensionAPI;
+    const store = new AttachmentStore({
+      maxCount: 8,
+      prepare: async () => ({ mimeType: "image/png", imageData: image.data, width: 2, height: 3 }),
+    });
+    const started = Promise.withResolvers<void>();
+    const decision = Promise.withResolvers<boolean>();
+    let editor!: BandEditor;
+    const submission = new AttachmentSubmission(store, pi, vi.fn(), {
+      agentDir,
+      verifyFile: async () => { started.resolve(); return decision.promise; },
+      draft: {
+        take: expandedText => editor.takeSubmissionDraft(expandedText),
+        restore: snapshot => editor.restoreSubmissionDraft(snapshot),
+      },
+    });
+    editor = new BandEditor(
+      { mode: "fullscreen", terminal: { rows: 24, columns: 80 }, requestRender: () => {} } as never,
+      { borderColor: (text: string) => text, selectList: {} } as never,
+      { matches: () => false } as never,
+      {
+        renderBands: () => ({ status: "" }),
+        renderTitle: () => "test",
+        prefix: () => "> ",
+        ascii: () => false,
+        attachmentDraft: {
+          list: () => store.list(),
+          remove: id => store.remove(id),
+          restore: id => store.restore(id),
+        },
+        attachmentGate: input => submission.checkGate(ctx, input),
+        attachmentWarning: message => ctx.ui.notify(message, "warning"),
+      },
+    );
+    cleanups.push(async () => { submission.dispose(); store.dispose(); });
+    const begun = store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: 8, previewLines: ["original"] });
+    const saved = await savePasteFile({ agentDir, sessionId: "session-1", text: "original", id: begun.id });
+    store.completeTextFile(begun.id, {
+      path: saved.path, sha256: saved.sha256, reference: saved.reference,
+      title: saved.title, lines: saved.lines, bytes: saved.bytes, previewLines: saved.previewLines,
+    });
+    editor.setText("first draft");
+    editor.syncAttachments();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const text = submit.mock.calls[0]![0] as string;
+    expect(text).toBe(`first draft${saved.reference}`);
+    expect(editor.getText()).toBe("");
+    const pending = submission.input({ type: "input", source: "interactive", text }, ctx);
+    await started.promise;
+    editor.handleInput("new draft during validation");
+    decision.resolve(false);
+    expect(await pending).toEqual({ action: "handled" });
+    expect(editor.getText()).toBe(`first draft▧ #1\nnew draft during validation`);
+    expect(editor.attachmentText()).toBe(`first draft${saved.reference}\nnew draft during validation`);
+    expect(store.list()[0]).toMatchObject({ kind: "text-file", status: "ready" });
+  });
+
+  it("无草稿端口且校验失败时，回退恢复也不覆盖期间输入", async () => {
+    const f = await fixture({ verifyFile: async () => false });
+    const { saved } = await f.addFile();
+    vi.mocked(f.ctx.ui.getEditorText).mockReturnValue("new draft during validation");
+    const text = `first draft ${saved.reference}`;
+    expect(await f.submission.input({ type: "input", source: "interactive", text }, f.ctx)).toEqual({ action: "handled" });
+    expect(f.ctx.ui.setEditorText).toHaveBeenCalledExactlyOnceWith(`first draft ${saved.reference}\nnew draft during validation`);
+  });
+
   it("真实 BandEditor 校验失败恢复后删除 marker 再提交剩余正文", async () => {
     const agentDir = await mkdtemp(join(tmpdir(), "paste-band-delete-"));
     cleanups.push(() => rm(agentDir, { recursive: true, force: true }));

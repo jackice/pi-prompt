@@ -81,7 +81,7 @@ Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- 
 - 新增 `pi-prompt.pastes` version 1 custom entry：仅元数据（`id,path,title,sha256,bytes,lines,reference`），不存正文；每条最多 32 个文件、64 KiB。
 - 仅当最终持久化用户消息含精确完整引用单元时写入；写入前后核对 session 与 user 祖先；失败只诊断，不重发。
 - 提交前有界异步校验文件存在与 sha256；缺失或变化阻止该次提交并提示恢复或移除引用。
-- 校验失败恢复草稿时以完整展开正文为基础并重映射 marker 范围与光标，Inline 原文不因宿主 paste 注册表清空而丢失；恢复后可再次提交，删除 marker 后只提交剩余正文。
+- 校验失败恢复草稿时以完整展开正文为基础并重映射 marker 范围与光标，Inline 原文不因宿主 paste 注册表清空而丢失；若异步校验期间用户已输入新草稿，则按原草稿在前、新输入在后的顺序合并并保留双方 marker 与展开文本，不静默覆盖；恢复后可再次提交，删除 marker 后只提交剩余正文。
 
 ## 测试映射
 

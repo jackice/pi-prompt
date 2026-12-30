@@ -357,6 +357,48 @@ describe("BandEditor text-file markers", () => {
     expect(resubmit).toHaveBeenCalledExactlyOnceWith("请分析" + inline);
   });
 
+  it("校验失败恢复草稿时保留期间的新输入与双方 marker 身份", () => {
+    const items: Array<{ id: string; ordinal: number; status: string; kind?: string; reference?: string }> = [];
+    const editor = fileEditor(items);
+    editor.setText("提交草稿");
+    items.push({ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF });
+    editor.syncAttachments();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const submitted = submit.mock.calls[0]![0] as string;
+    const draft = editor.takeSubmissionDraft(submitted)!;
+    expect(editor.getText()).toBe("");
+    editor.handleInput("new draft");
+    expect(editor.restoreSubmissionDraft(draft)).toBe(true);
+    expect(editor.getText()).toBe(`提交草稿▧ #1\nnew draft`);
+    expect(editor.attachmentText()).toBe(`提交草稿${REF}\nnew draft`);
+    expect(items).toHaveLength(1);
+  });
+
+  it("校验失败合并时保留新输入中的 Inline 原文与旧 marker", () => {
+    const items: Array<{ id: string; ordinal: number; status: string; kind?: string; reference?: string }> = [];
+    const editor = fileEditor(items);
+    const inline = Array.from({ length: 12 }, (_, index) => `later-${index}`).join("\n");
+    editor.setText("提交草稿");
+    items.push({ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF });
+    editor.syncAttachments();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const submitted = submit.mock.calls[0]![0] as string;
+    const draft = editor.takeSubmissionDraft(submitted)!;
+    editor.applyPasteMode("inline", inline);
+    expect(editor.getText()).toContain("[paste #1");
+    expect(editor.restoreSubmissionDraft(draft)).toBe(true);
+    expect(editor.getText()).toBe(`提交草稿▧ #1\n${inline}`);
+    expect(editor.attachmentText()).toBe(`提交草稿${REF}\n${inline}`);
+    const resubmit = vi.fn();
+    editor.onSubmit = resubmit;
+    editor.handleInput("\r");
+    expect(resubmit).toHaveBeenCalledExactlyOnceWith(`提交草稿${REF}\n${inline}`);
+  });
+
   it("提交后可取回草稿快照，恢复原始文本与文本文件 marker 身份", () => {
     const items = [{ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF }];
     const editor = fileEditor(items);
