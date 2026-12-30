@@ -9,6 +9,12 @@
 - Harden paste lifecycle: keep Applying in FIFO scheduling, block Enter/Alt+Enter during Applying, fall back Inline on menu failure, restore rejected drafts from fully expanded inline text with remapped markers and cursor, merge concurrent new drafts without overwriting them during async validation, validate controlled store ancestors and non-regular files, enforce complete single-block references and the 64 KiB evidence budget, and keep text-file cards visible in mixed no-graphics layouts.
 - Test suite: 939 unit tests (1 skipped).
 
+## 0.8.1 — 2026-12-30
+
+- Collapse sent Wrapped blocks in TUI transcript display via a user-only Markdown transformer while keeping persisted messages and model input unchanged.
+- Anchor the paste mode menu bottom-center above the composer.
+- Test suite: 942 unit tests (1 skipped).
+
 ## 0.7.1 — 2026-12-29
 
 - Allow a failed or empty per-frame extraction to fall back to the remaining valid video frames, reporting the actual frame count while still failing when no valid frame remains. Keep cancellation, timeout, source-change, budget, tool-missing, and process-cleanup failures global.

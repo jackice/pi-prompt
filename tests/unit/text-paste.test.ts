@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  collapseWrappedPasteMarkdown,
   countPasteLines,
   formatPasteByteSize,
   formatPasteTitle,
@@ -53,6 +54,32 @@ describe("text paste helpers", () => {
       "\n--- END ATTACHMENT paste-11111111-1111-4111-8111-111111111111 ---",
     );
     expect(wrapped).toContain("<tag>&\"'</tag>");
+  });
+
+  it("发送后展示将完整 Wrapped 边界块折叠为单行摘要，保留周边正文", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const wrapped = wrappedPasteText("line1\nline2", () => id);
+    const markdown = `前文\n\n${wrapped}\n\n后文`;
+    expect(collapseWrappedPasteMarkdown(markdown)).toBe(
+      "前文\n\n`[wrapped paste · 2 lines · 11 B]`\n\n后文",
+    );
+  });
+
+  it("发送后折叠只接受完整同 UUID 独立边界，多个块分别折叠", () => {
+    const first = "11111111-1111-4111-8111-111111111111";
+    const second = "22222222-2222-4222-8222-222222222222";
+    const one = wrappedPasteText("alpha", () => first);
+    const two = wrappedPasteText("beta\ngamma", () => second);
+    expect(collapseWrappedPasteMarkdown(`${one}\n中间\n${two}`)).toBe(
+      "`[wrapped paste · 1 lines · 5 B]`\n中间\n`[wrapped paste · 2 lines · 10 B]`",
+    );
+    const mismatched = one.replace(first, second);
+    expect(collapseWrappedPasteMarkdown(mismatched)).toBe(mismatched);
+    const fakeId = "not-a-uuid";
+    const fake = one.replaceAll(first, fakeId);
+    expect(collapseWrappedPasteMarkdown(fake)).toBe(fake);
+    const inline = `prefix ${one} suffix`;
+    expect(collapseWrappedPasteMarkdown(inline)).toBe(inline);
   });
 
   it("Wrapped 在原文已含候选边界时重新生成 UUID；原文末尾已有换行不重复加空行", () => {

@@ -44,7 +44,12 @@ import { isVideoPath, prepareVideoContactSheet } from "../attachments/video.ts";
 import { ATTACHMENT_WIDGET_KEY, AttachmentCommands, describeAttachment } from "../attachments/commands.ts";
 import { AttachmentGraphics } from "../attachments/widget.ts";
 import { AttachmentSubmission } from "../attachments/submission.ts";
-import { formatPasteTitle, shouldShowPasteMenu, type TextPasteRequest } from "../attachments/text-paste.ts";
+import {
+  collapseWrappedPasteMarkdown,
+  formatPasteTitle,
+  shouldShowPasteMenu,
+  type TextPasteRequest,
+} from "../attachments/text-paste.ts";
 import { pastePreviewLines, savePasteFile } from "../attachments/paste-file.ts";
 import {
   PasteMenuComponent,
@@ -140,6 +145,7 @@ export class PromptExtension {
   }
 
   register(): void {
+    this.pi.registerMarkdownTransformer(collapseWrappedPasteMarkdown, { messageTypes: ["user"] });
     this.pi.on("session_start", (_event, ctx) => this.start(ctx));
     this.pi.on("session_shutdown", event => this.stop(event.reason === "quit"));
     this.pi.on("input", (event, ctx) => {
@@ -497,7 +503,11 @@ export class PromptExtension {
           rows: () => tui.terminal.rows,
           done: mode => close(mode),
         });
-      }, { overlay: true, blocked: { kind: "question", message: "Choose paste mode" } }).then(
+      }, {
+        overlay: true,
+        overlayOptions: { anchor: "bottom-center", margin: { bottom: 4 } },
+        blocked: { kind: "question", message: "Choose paste mode" },
+      }).then(
         mode => mode,
         () => ({ failed: true as const }),
       );

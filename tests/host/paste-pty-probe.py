@@ -173,6 +173,12 @@ def main():
         text = user["content"]["text"]
         assert "--- BEGIN ATTACHMENT paste-" in text and "--- END ATTACHMENT paste-" in text, text[:200]
         assert lines in text, "original text missing"
+        until = time.monotonic() + 5
+        while time.monotonic() < until and "[wrapped paste · 50 lines · 390 B]" not in host.screen():
+            time.sleep(0.05)
+        screen = host.screen()
+        assert "[wrapped paste · 50 lines · 390 B]" in screen, screen
+        assert "--- BEGIN ATTACHMENT" not in screen, screen
         result["cases"].append({"name": "wrapped", "ok": True, "draft": draft, "submittedLength": len(text)})
 
         # Editable: down 3 then Enter

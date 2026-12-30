@@ -57,6 +57,7 @@ function harness(options: { enabled?: boolean; supports?: boolean; preset?: stri
   } as unknown as ExtensionContext;
   const pi = { on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => handlers.set(event, handler),
     registerCommand: (name: string, value: Parameters<ExtensionAPI['registerCommand']>[1]) => commands.set(name, value.handler),
+    registerMarkdownTransformer: () => {},
     getThinkingLevel: () => 'low', getSessionName: () => undefined, setSessionName: vi.fn(), exec: vi.fn(async () => ({ stdout: '', code: 0 })),
   } as unknown as ExtensionAPI;
   const outcome = Promise.withResolvers<PredictionResult>(); results.push(outcome);

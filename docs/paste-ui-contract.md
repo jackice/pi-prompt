@@ -39,6 +39,7 @@
 ```
 
 - 选项固定顺序：Wrapped、Local file、Inline、Editable；默认 Wrapped。
+- 菜单 overlay 固定在底部居中、距底部 4 行，贴近输入区并保留状态行与输入框可见。
 - 标题 `Pasted N lines · <size>`；大小低于 1024 字节显示整数 B，否则显示一位小数 KiB。
 - 标准布局 11 行：单层圆角 `Panel`、水平 padding 1、垂直 padding 0、正文 8 行、帮助位于正文末行。
 - width 24–39 或终端高度 7–10：单行选项、隐藏描述、短标签 `Wrapped block` / `Local file` / `Paste inline` / `Editable text`，帮助 `↑↓ Enter Esc`。
@@ -58,6 +59,8 @@
 | Editable | 完整可编辑正文 | 编辑后的正文 | 无新增 |
 
 Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- END ATTACHMENT paste-<uuid> ---`，不对原文做实体转义；UUID 冲突时重新生成。Inline/Wrapped 通过公开 `ctx.ui.pasteToEditor` 进入原生折叠处理；Editable 通过 `insertTextAtCursor` 一次插入，单次 Undo 恢复原草稿。重入使用作用域 bypass guard，不调用宿主私有 API。
+
+交互模式展示持久化用户消息时，Wrapped 完整边界块折叠为单行 `` `[wrapped paste · N lines · <size>]` ``；这是仅用于展示的 Markdown transformer，不改写持久化消息与模型输入，重新打开会话时保持一致折叠。
 
 ## Local file 存储与引用
 

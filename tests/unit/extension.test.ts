@@ -10,6 +10,7 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BandEditor } from "../../src/composer/native-editor.ts";
+import { wrappedPasteText } from "../../src/attachments/text-paste.ts";
 import { createExtension } from "../../src/integration/pi.ts";
 
 
@@ -62,6 +63,7 @@ function createApi() {
   const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]>();
   let active: ExtensionContext | undefined;
   const writes: Array<{ id: string; title: string }> = [];
+  const transformers: Array<{ transformer: Parameters<ExtensionAPI["registerMarkdownTransformer"]>[0]; options: Parameters<ExtensionAPI["registerMarkdownTransformer"]>[1] }> = [];
   const pi = {
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
@@ -69,6 +71,9 @@ function createApi() {
     },
     registerCommand: (name: string, command: Parameters<ExtensionAPI["registerCommand"]>[1]) => {
       commands.set(name, command.handler);
+    },
+    registerMarkdownTransformer: (transformer: Parameters<ExtensionAPI["registerMarkdownTransformer"]>[0], options: Parameters<ExtensionAPI["registerMarkdownTransformer"]>[1]) => {
+      transformers.push({ transformer, options });
     },
     exec: async () => ({ stdout: "", code: 0 }),
     getThinkingLevel: () => "high",
@@ -82,7 +87,7 @@ function createApi() {
     if (event === "session_shutdown") active = undefined;
     return handlers.get(event)?.(payload, ctx);
   };
-  return { pi, emit, writes, commands };
+  return { pi, emit, writes, commands, transformers };
 }
 
 const tui = {
@@ -349,6 +354,22 @@ describe("整轮对话计时", () => {
     expect(enabled.band()).toMatch(/^1s(?: |$)/);
     expect(enabled.heading()).not.toContain("1s");
     expect(enabled.editor.render(20).at(-1)).toContain("> 中文草稿");
+  });
+});
+
+describe("PromptExtension Wrapped 展示", () => {
+  it("仅注册 user Markdown transformer，发送后折叠边界块而不改变原输入", () => {
+    const api = createApi();
+    createExtension(api.pi);
+    const entry = api.transformers.find(item => item.options?.messageTypes?.includes("user"));
+    expect(entry).toBeDefined();
+    expect(entry?.options?.messageTypes).toEqual(["user"]);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const wrapped = wrappedPasteText("line1\nline2", () => id);
+    const original = `前文\n${wrapped}\n后文`;
+    expect(entry?.transformer(original, { messageType: "user", isStreaming: false, availableWidth: 80 }))
+      .toBe("前文\n`[wrapped paste · 2 lines · 11 B]`\n后文");
+    expect(original).toContain("--- BEGIN ATTACHMENT paste-11111111-1111-4111-8111-111111111111 ---");
   });
 });
 

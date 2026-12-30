@@ -14,6 +14,7 @@ export interface TextPasteRequest {
 }
 
 const MAX_BOUNDARY_ATTEMPTS = 8;
+const WRAPPED_PASTE_BLOCK = /^--- BEGIN ATTACHMENT paste-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) ---\r?\n([\s\S]*?)^--- END ATTACHMENT paste-\1 ---$/gm;
 
 export function normalizePasteNewlines(text: string): string {
   return text.replace(/\r\n?/g, "\n");
@@ -57,6 +58,15 @@ function boundaryLines(id: string): { begin: string; end: string } {
     begin: `--- BEGIN ATTACHMENT paste-${id} ---`,
     end: `--- END ATTACHMENT paste-${id} ---`,
   };
+}
+
+/** 仅用于 Pi interactive 展示；不修改持久化消息和模型输入。 */
+export function collapseWrappedPasteMarkdown(markdown: string): string {
+  return markdown.replace(WRAPPED_PASTE_BLOCK, (_match, _id: string, body: string) => {
+    const text = body.endsWith("\r\n") ? body.slice(0, -2) : body.endsWith("\n") ? body.slice(0, -1) : body;
+    const request = makeTextPasteRequest(text);
+    return `\`[wrapped paste · ${request.lines} lines · ${formatPasteByteSize(request.bytes)}]\``;
+  });
 }
 
 export function wrappedPasteText(text: string, generateId: () => string = randomUUID): string {

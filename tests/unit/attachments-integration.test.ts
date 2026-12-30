@@ -21,6 +21,7 @@ function harness(enabled = true, shape: "band" | "native" = "band", paste = true
     getContextUsage: () => undefined } as unknown as ExtensionContext;
   const pi = { on: (name: string, fn: (event: unknown, ctx: ExtensionContext) => unknown) => handlers.set(name, fn),
     registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => commands.set(name, command),
+    registerMarkdownTransformer: () => {},
     getThinkingLevel: () => undefined } as unknown as ExtensionAPI;
   createExtension(pi);
   handlers.get("session_start")?.({}, ctx);
