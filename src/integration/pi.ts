@@ -54,6 +54,8 @@ import { pastePreviewLines, savePasteFile } from "../attachments/paste-file.ts";
 import {
   PasteMenuComponent,
   PasteMenuController,
+  pasteMenuAvailableRows,
+  pasteMenuBottomMargin,
   type PasteMenuHandle,
   type PasteMenuPort,
   type PasteMenuResult,
@@ -489,8 +491,10 @@ export class PromptExtension {
       else pending = { mode };
     };
     let result: Promise<PasteMenuResult>;
+    let initialRows = 0;
     try {
       result = ctx.ui.custom<PasteMode | undefined>((tui, theme, keybindings, done) => {
+        initialRows = tui.terminal.rows;
         doneFn = done;
         if (pending) {
           const pendingMode = pending.mode;
@@ -500,12 +504,15 @@ export class PromptExtension {
         return new PasteMenuComponent(theme, keybindings, {
           request,
           ascii: runtime.config.icons === "ascii",
-          rows: () => tui.terminal.rows,
+          rows: () => pasteMenuAvailableRows(tui.terminal.rows),
           done: mode => close(mode),
         });
       }, {
         overlay: true,
-        overlayOptions: { anchor: "bottom-center", margin: { bottom: 4 } },
+        overlayOptions: () => ({
+          anchor: "bottom-center",
+          margin: { bottom: pasteMenuBottomMargin(initialRows) },
+        }),
         blocked: { kind: "question", message: "Choose paste mode" },
       }).then(
         mode => mode,

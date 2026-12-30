@@ -12,8 +12,10 @@
 ## 0.8.1 — 2026-12-30
 
 - Collapse sent Wrapped blocks in TUI transcript display via a user-only Markdown transformer while keeping persisted messages and model input unchanged.
-- Anchor the paste mode menu bottom-center above the composer.
-- Test suite: 942 unit tests (1 skipped).
+- Anchor the paste mode menu bottom-center above the composer, size it from available rows after bottom margin, and shrink margin at tiny heights.
+- Ensure Wrapped boundaries stay on independent lines around existing prefix/suffix text, including mixed and consecutive wrapped blocks.
+- Preserve blank lines in Wrapped display summaries by using the canonical body statistic without double-trimming trailing newlines.
+- Test suite: 945 unit tests (1 skipped).
 
 ## 0.7.1 — 2026-12-29
 

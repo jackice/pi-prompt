@@ -5,6 +5,8 @@ import { makeTextPasteRequest, type TextPasteRequest } from "../../src/attachmen
 import {
   PasteMenuComponent,
   PasteMenuController,
+  pasteMenuAvailableRows,
+  pasteMenuBottomMargin,
   type PasteMenuHandle,
   type PasteMenuHost,
   type PasteMode,
@@ -244,6 +246,24 @@ describe("PasteMenuController", () => {
     expect(f.editor.applyPasteMode).toHaveBeenNthCalledWith(1, "inline", "file");
     expect(f.pending).toHaveLength(1);
     expect(f.pending[0]!.request.text).toBe("next");
+  });
+});
+
+describe("PasteMenu layout bounds", () => {
+  it("按终端高度扣除底部边距，极低高度缩减边距保证当前选项可见", () => {
+    expect([30, 12, 8, 5].map(rows => [pasteMenuBottomMargin(rows), pasteMenuAvailableRows(rows)])).toEqual([
+      [4, 26],
+      [4, 8],
+      [4, 4],
+      [4, 1],
+    ]);
+    expect([4, 3, 2, 1, 0].map(rows => [pasteMenuBottomMargin(rows), pasteMenuAvailableRows(rows)])).toEqual([
+      [3, 1],
+      [2, 1],
+      [1, 1],
+      [0, 1],
+      [0, 0],
+    ]);
   });
 });
 

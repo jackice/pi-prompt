@@ -514,7 +514,7 @@ export class BandEditor extends CustomEditor {
       this.insertTextAtCursor(text);
       return;
     }
-    const value = mode === "wrapped" ? wrappedPasteText(text) : text;
+    const value = mode === "wrapped" ? this.wrappedInsertion(text) : text;
     const host = this.source.pasteToEditor;
     this.bypassPasteMenu++;
     try {
@@ -523,6 +523,13 @@ export class BandEditor extends CustomEditor {
     } finally {
       this.bypassPasteMenu--;
     }
+  }
+
+  private wrappedInsertion(text: string): string {
+    const raw = this.getText();
+    const expandedPrefix = super.getExpandedText().slice(0, this.expandedDraftCursor(raw, this.cursorOffset()));
+    const leading = expandedPrefix.length > 0 && !expandedPrefix.endsWith("\n") ? "\n" : "";
+    return `${leading}${wrappedPasteText(text)}\n`;
   }
 
   /** 菜单排队帧中的普通输入按原顺序交还原生编辑器。 */

@@ -61,7 +61,7 @@ describe("text paste helpers", () => {
     const wrapped = wrappedPasteText("line1\nline2", () => id);
     const markdown = `前文\n\n${wrapped}\n\n后文`;
     expect(collapseWrappedPasteMarkdown(markdown)).toBe(
-      "前文\n\n`[wrapped paste · 2 lines · 11 B]`\n\n后文",
+      "前文\n\n`[wrapped paste · 2 lines · 12 B]`\n\n后文",
     );
   });
 
@@ -71,7 +71,7 @@ describe("text paste helpers", () => {
     const one = wrappedPasteText("alpha", () => first);
     const two = wrappedPasteText("beta\ngamma", () => second);
     expect(collapseWrappedPasteMarkdown(`${one}\n中间\n${two}`)).toBe(
-      "`[wrapped paste · 1 lines · 5 B]`\n中间\n`[wrapped paste · 2 lines · 10 B]`",
+      "`[wrapped paste · 1 lines · 6 B]`\n中间\n`[wrapped paste · 2 lines · 11 B]`",
     );
     const mismatched = one.replace(first, second);
     expect(collapseWrappedPasteMarkdown(mismatched)).toBe(mismatched);
@@ -80,6 +80,12 @@ describe("text paste helpers", () => {
     expect(collapseWrappedPasteMarkdown(fake)).toBe(fake);
     const inline = `prefix ${one} suffix`;
     expect(collapseWrappedPasteMarkdown(inline)).toBe(inline);
+  });
+
+  it("折叠摘要保留真实空行，不重复扣减末尾换行", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const wrapped = wrappedPasteText("line1\n\n", () => id);
+    expect(collapseWrappedPasteMarkdown(wrapped)).toBe("`[wrapped paste · 2 lines · 7 B]`");
   });
 
   it("Wrapped 在原文已含候选边界时重新生成 UUID；原文末尾已有换行不重复加空行", () => {

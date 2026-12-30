@@ -63,8 +63,7 @@ function boundaryLines(id: string): { begin: string; end: string } {
 /** 仅用于 Pi interactive 展示；不修改持久化消息和模型输入。 */
 export function collapseWrappedPasteMarkdown(markdown: string): string {
   return markdown.replace(WRAPPED_PASTE_BLOCK, (_match, _id: string, body: string) => {
-    const text = body.endsWith("\r\n") ? body.slice(0, -2) : body.endsWith("\n") ? body.slice(0, -1) : body;
-    const request = makeTextPasteRequest(text);
+    const request = makeTextPasteRequest(body);
     return `\`[wrapped paste · ${request.lines} lines · ${formatPasteByteSize(request.bytes)}]\``;
   });
 }

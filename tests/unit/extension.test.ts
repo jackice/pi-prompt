@@ -368,7 +368,7 @@ describe("PromptExtension Wrapped 展示", () => {
     const wrapped = wrappedPasteText("line1\nline2", () => id);
     const original = `前文\n${wrapped}\n后文`;
     expect(entry?.transformer(original, { messageType: "user", isStreaming: false, availableWidth: 80 }))
-      .toBe("前文\n`[wrapped paste · 2 lines · 11 B]`\n后文");
+      .toBe("前文\n`[wrapped paste · 2 lines · 12 B]`\n后文");
     expect(original).toContain("--- BEGIN ATTACHMENT paste-11111111-1111-4111-8111-111111111111 ---");
   });
 });

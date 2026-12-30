@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BandEditor, type BandEditorSource } from "../../src/composer/native-editor.ts";
 import { PasteMenuController, type PasteMenuPort } from "../../src/composer/paste-menu.ts";
 import { AttachmentStore } from "../../src/attachments/store.ts";
-import { wrappedPasteText } from "../../src/attachments/text-paste.ts";
+import { collapseWrappedPasteMarkdown, wrappedPasteText } from "../../src/attachments/text-paste.ts";
 
 const START = "\x1b[200~";
 const END = "\x1b[201~";
@@ -104,6 +104,54 @@ describe("BandEditor paste menu integration", () => {
     editor.handleInput("0~" + text + END);
     expect(menu.open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text, lines: 50 }));
     expect(editor.getText()).toBe("");
+  });
+
+  it("Wrapped 插入时保证外部边界独立成行，前置正文与后续输入不粘连", () => {
+    const { editor } = setup();
+    editor.setText("请分析：");
+    editor.applyPasteMode("wrapped", "line1\nline2");
+    let lines = editor.getExpandedText().split("\n");
+    expect(lines[0]).toBe("请分析：");
+    expect(lines[1]).toMatch(/^--- BEGIN ATTACHMENT paste-[0-9a-f-]+ ---$/);
+    expect(lines[2]).toBe("line1");
+    expect(lines[3]).toBe("line2");
+    expect(lines[4]).toMatch(/^--- END ATTACHMENT paste-[0-9a-f-]+ ---$/);
+    expect(lines[5]).toBe("");
+    expect(collapseWrappedPasteMarkdown(editor.getExpandedText())).toBe(
+      "请分析：\n`[wrapped paste · 2 lines · 12 B]`\n",
+    );
+
+    editor.setText("");
+    editor.applyPasteMode("wrapped", "line1");
+    editor.handleInput("后续");
+    lines = editor.getExpandedText().split("\n");
+    expect(lines[0]).toMatch(/^--- BEGIN ATTACHMENT paste-/);
+    expect(lines[1]).toBe("line1");
+    expect(lines[2]).toMatch(/^--- END ATTACHMENT paste-[0-9a-f-]+ ---$/);
+    expect(lines[3]).toBe("后续");
+    expect(collapseWrappedPasteMarkdown(editor.getExpandedText())).toBe(
+      "`[wrapped paste · 1 lines · 6 B]`\n后续",
+    );
+
+    editor.setText("前文后文");
+    editor.handleInput("\x1b[D");
+    editor.handleInput("\x1b[D");
+    editor.applyPasteMode("wrapped", "中间");
+    lines = editor.getExpandedText().split("\n");
+    expect(lines[0]).toBe("前文");
+    expect(lines[1]).toMatch(/^--- BEGIN ATTACHMENT paste-/);
+    expect(lines[2]).toBe("中间");
+    expect(lines[3]).toMatch(/^--- END ATTACHMENT paste-[0-9a-f-]+ ---$/);
+    expect(lines[4]).toBe("后文");
+    expect(collapseWrappedPasteMarkdown(editor.getExpandedText())).toMatch(/^前文\n`\[wrapped paste · 1 lines · 7 B\]`\n后文$/);
+
+    editor.setText("");
+    editor.applyPasteMode("wrapped", "one");
+    editor.applyPasteMode("wrapped", "two");
+    const expanded = editor.getExpandedText();
+    expect(expanded.split("\n").filter(line => /^--- BEGIN ATTACHMENT paste-/.test(line))).toHaveLength(2);
+    expect(expanded.split("\n").filter(line => /^--- END ATTACHMENT paste-[0-9a-f-]+ ---$/.test(line))).toHaveLength(2);
+    expect(collapseWrappedPasteMarkdown(expanded).match(/\[wrapped paste · 1 lines · 4 B\]/g)).toHaveLength(2);
   });
 
   it("Inline/Wrapped 通过公开 pasteToEditor 重入，bypass 不再次弹菜单", () => {

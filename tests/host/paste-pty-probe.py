@@ -148,6 +148,31 @@ def main():
         while time.monotonic() < until and "Attach as a wrapped block" not in host.screen():
             time.sleep(0.05)
         assert "Attach as a wrapped block" in host.screen(), host.screen()
+        host.tmux("resize-window", "-t", "0:0", "-x", "100", "-y", "8")
+        until = time.monotonic() + 5
+        scroll = ""
+        while time.monotonic() < until:
+            scroll = host.screen()
+            if "Pasted 50 lines" in scroll and "Wrapped block" in scroll:
+                break
+            time.sleep(0.05)
+        assert "Pasted 50 lines" in scroll and "Wrapped block" in scroll, scroll
+        assert "Attach as a wrapped block" not in scroll, scroll
+        assert "Wrap text with boundaries" not in scroll, scroll
+        host.tmux("resize-window", "-t", "0:0", "-x", "100", "-y", "5")
+        until = time.monotonic() + 5
+        single = ""
+        while time.monotonic() < until:
+            single = host.screen()
+            if "Wrapped block" in single and "Pasted 50 lines" not in single:
+                break
+            time.sleep(0.05)
+        assert "Wrapped block" in single and "Pasted 50 lines" not in single, single
+        host.tmux("resize-window", "-t", "0:0", "-x", "100", "-y", "30")
+        until = time.monotonic() + 5
+        while time.monotonic() < until and "Attach as a wrapped block" not in host.screen():
+            time.sleep(0.05)
+        assert "Attach as a wrapped block" in host.screen(), host.screen()
         host.tmux("send-keys", "Escape")
         host.wait_menu_closed()
         time.sleep(0.25)
@@ -174,10 +199,10 @@ def main():
         assert "--- BEGIN ATTACHMENT paste-" in text and "--- END ATTACHMENT paste-" in text, text[:200]
         assert lines in text, "original text missing"
         until = time.monotonic() + 5
-        while time.monotonic() < until and "[wrapped paste · 50 lines · 390 B]" not in host.screen():
+        while time.monotonic() < until and "[wrapped paste · 50 lines · 391 B]" not in host.screen():
             time.sleep(0.05)
         screen = host.screen()
-        assert "[wrapped paste · 50 lines · 390 B]" in screen, screen
+        assert "[wrapped paste · 50 lines · 391 B]" in screen, screen
         assert "--- BEGIN ATTACHMENT" not in screen, screen
         result["cases"].append({"name": "wrapped", "ok": True, "draft": draft, "submittedLength": len(text)})
 

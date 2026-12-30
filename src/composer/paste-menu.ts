@@ -83,6 +83,18 @@ type QueueItem =
 
 const DEFAULT_MAX_PENDING_FRAMES = 4;
 const DEFAULT_MAX_PENDING_BYTES = 8 * 1024 * 1024;
+const PASTE_MENU_BOTTOM_MARGIN = 4;
+
+export function pasteMenuBottomMargin(terminalRows: number): number {
+  if (!Number.isFinite(terminalRows) || terminalRows <= 0) return 0;
+  return Math.min(PASTE_MENU_BOTTOM_MARGIN, Math.max(0, Math.floor(terminalRows) - 1));
+}
+
+export function pasteMenuAvailableRows(terminalRows: number): number {
+  if (!Number.isFinite(terminalRows) || terminalRows <= 0) return 0;
+  const rows = Math.floor(terminalRows);
+  return Math.max(1, rows - pasteMenuBottomMargin(rows));
+}
 
 export class PasteMenuController {
   private readonly host: PasteMenuHost;
