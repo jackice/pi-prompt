@@ -159,6 +159,26 @@ describe("AttachmentGraphics", () => {
     await graphics.close(false);
   });
 
+  it("混合附件无图形协议时文本文件仍显示卡片，媒体使用元数据降级", async () => {
+    const { store, graphics, component } = await fixture(1);
+    const begun = store.beginTextFile({ title: "Pasted 3 lines", lines: 3, bytes: 12, previewLines: ["alpha", "beta", "…"] });
+    store.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/" + "a".repeat(64) + `/${begun.id}.md`,
+      sha256: "b".repeat(64), reference: "ref", title: "Pasted 3 lines", lines: 3, bytes: 12,
+      previewLines: ["alpha", "beta", "…"],
+    });
+    mocks.probe.mockResolvedValue({ enabled: false, reason: "unsupported", attachment: undefined });
+    await graphics.refresh(); graphics.flush();
+    const lines = component.render(100).join("\n");
+    expect(lines).toContain("#1");
+    expect(lines).toContain("2×2");
+    expect(lines).toContain("#2 · File");
+    expect(lines).toContain("paste-2.md");
+    expect(lines).toContain("alpha");
+    expect(lines).not.toContain("PLACE:");
+    await graphics.close(false);
+  });
+
   it("同步flush包围唯一帧，普通重绘静态不再上传，render不probe", async () => {
     const { graphics, component, tui, preview } = await fixture();
     await graphics.refresh();

@@ -46,6 +46,7 @@ export interface PasteMenuPort {
   enqueueInput(data: string): boolean;
   enqueueMedia(paths: readonly string[], raw: string): boolean;
   active(): boolean;
+  visible(): boolean;
   escape(): void;
 }
 

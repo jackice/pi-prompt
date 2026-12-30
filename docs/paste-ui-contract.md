@@ -71,7 +71,7 @@ Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- 
 ```
 
 - 文件保存原始 UTF-8 文本，不要求 Markdown；不记录正文到诊断日志。
-- 文件卡片：`#N · File`，正文首行展示别名 `paste-N.md`，最多三行有界预览（省略符计入其中一行），footer 展示行数与大小；窄屏降级为 `#N · File · N lines · <size>` 并按宽度从右侧逐段省略；无图形协议时仍显示纯文本卡片，不触发 Kitty 探测或上传。
+- 文件卡片：`#N · File`，正文首行展示别名 `paste-N.md`，最多三行有界预览（省略符计入其中一行），footer 展示行数与大小；窄屏降级为 `#N · File · N lines · <size>` 并按宽度从右侧逐段省略；无图形协议时仍显示纯文本卡片，不触发 Kitty 探测或上传；混合附件无图形协议时文本卡片继续显示，媒体以元数据卡片降级。
 - 准备中显示 `Preparing…`；失败回退 Inline。文本文件不进入 `Image[]`、图片数量限制、视觉能力 gate 或 Kitty 图像预览。
 - 删除 marker 解除草稿引用；Undo 可恢复引用，文件不立即删除。已提交文件视为不可变，保留至用户显式清理。
 
@@ -81,6 +81,7 @@ Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- 
 - 新增 `pi-prompt.pastes` version 1 custom entry：仅元数据（`id,path,title,sha256,bytes,lines,reference`），不存正文；每条最多 32 个文件、64 KiB。
 - 仅当最终持久化用户消息含精确完整引用单元时写入；写入前后核对 session 与 user 祖先；失败只诊断，不重发。
 - 提交前有界异步校验文件存在与 sha256；缺失或变化阻止该次提交并提示恢复或移除引用。
+- 校验失败恢复草稿时以完整展开正文为基础并重映射 marker 范围与光标，Inline 原文不因宿主 paste 注册表清空而丢失；恢复后可再次提交，删除 marker 后只提交剩余正文。
 
 ## 测试映射
 

@@ -221,6 +221,16 @@ export class BandEditor extends CustomEditor {
     return offset;
   }
 
+  private expandedDraftCursor(raw: string, offset: number): number {
+    let mapped = offset;
+    for (const token of raw.matchAll(/\[paste #\d+(?: (?:\+\d+ lines|\d+ chars))?\]/g)) {
+      const length = this.nativePasteLengths.get(token[0]);
+      if (length === undefined) continue;
+      if (token.index + token[0].length <= offset) mapped += length - token[0].length;
+    }
+    return mapped;
+  }
+
   private moveAttachmentCursor(offset: number): void {
     let current = this.cursorOffset();
     while (current !== offset) {
@@ -354,14 +364,29 @@ export class BandEditor extends CustomEditor {
       if (this.menuPasteCollecting || mayContainPasteStart(data)) {
         return this.handleMenuTerminalInput(data, menu);
       }
-      const overlayFocused = typeof this.tui.hasOverlay === "function" && this.tui.hasOverlay();
-      if (!overlayFocused && !/[\x00-\x1f\x7f]/.test(data) && !data.includes("\x1b")) {
+      if (menu.visible()) {
+        const overlayFocused = typeof this.tui.hasOverlay === "function" && this.tui.hasOverlay();
+        if (!overlayFocused && !/[\x00-\x1f\x7f]/.test(data) && !data.includes("\x1b")) {
+          if (!menu.enqueueInput(data)) this.handleObservedInput(data);
+          return { consume: true };
+        }
+        return undefined;
+      }
+      // Applying 期间菜单已关闭但粘贴事务仍占用队列；普通键入队，提交键继续走下方附件门禁。
+      if (!/[\x00-\x1f\x7f]/.test(data) && !data.includes("\x1b")) {
         if (!menu.enqueueInput(data)) this.handleObservedInput(data);
+        return { consume: true };
+      }
+    }
+    const applying = menu?.active() === true && menu?.visible() === false;
+    if (!this.source.attachmentDraft || !this.source.attachmentGate) {
+      if (applying && this.classifySubmitIntent(data) !== undefined) {
+        this.source.attachmentWarning?.("粘贴文件仍在准备中：本次不提交任何部分；草稿与附件已保留。");
+        this.tui.requestRender();
         return { consume: true };
       }
       return undefined;
     }
-    if (!this.source.attachmentDraft || !this.source.attachmentGate) return undefined;
     if (this.focused === false) return undefined;
     if (this.onExtensionShortcut?.(data)) return { consume: true };
     const intent = this.classifySubmitIntent(data);
@@ -394,7 +419,14 @@ export class BandEditor extends CustomEditor {
     const hasText = text.trim().length > 0;
     const mode: AttachmentGateMode = intent === "followUp" ? "followUp" : (!hasText && hasMarkers ? "inline" : "text");
     const decision = this.source.attachmentGate({ mode, hasText, hasMarkers });
-    if (decision.allow) return undefined;
+    if (decision.allow) {
+      if (applying) {
+        this.source.attachmentWarning?.("粘贴文件仍在准备中：本次不提交任何部分；草稿与附件已保留。");
+        this.tui.requestRender();
+        return { consume: true };
+      }
+      return undefined;
+    }
     this.source.attachmentWarning?.(decision.message);
     this.tui.requestRender();
     return { consume: true };
@@ -523,11 +555,12 @@ export class BandEditor extends CustomEditor {
     this.markers.clear();
     this.nativePasteLengths.clear();
     super.setText(draft.text);
-    this.markers.restore(draft.ranges);
+    const restored = this.getText();
+    this.markers.restore(draft.ranges.map(range => ({ ...range })));
     this.observedAttachments.clear();
     for (const id of draft.observedIds) this.observedAttachments.add(id);
-    this.markers.remember(this.getText());
-    this.moveAttachmentCursor(Math.max(0, Math.min(draft.cursor, draft.text.length)));
+    this.markers.remember(restored);
+    this.moveAttachmentCursor(Math.max(0, Math.min(draft.cursor, restored.length)));
     this.tui.requestRender();
     return true;
   }
@@ -715,11 +748,11 @@ export class BandEditor extends CustomEditor {
         text = probe.strip(value, this.attachmentReferences()).trim();
       }
       this.pendingSubmissionDraft = {
-        text: before,
+        text: expandedDraft,
         expandedText: text,
-        ranges: this.markers.ranges.map(range => ({ ...range })),
+        ranges: expandedRanges.map(range => ({ ...range })),
         observedIds: [...this.observedAttachments],
-        cursor: actualCursor,
+        cursor: this.expandedDraftCursor(before, actualCursor),
       };
       this.markers.clear();
       this.cleanupUndoDigests.length = 0;
@@ -778,10 +811,7 @@ export class BandEditor extends CustomEditor {
           probe.restore(oldRanges);
           const change = probe.observe(before, after, actualCursor, this.cursorOffset());
           if (change.removed.some(id => frozen.has(id))) {
-            let expandedCursor = actualCursor;
-            for (const token of before.matchAll(/\[paste #\d+(?: (?:\+\d+ lines|\d+ chars))?\]/g)) {
-              if (token.index + token[0].length <= actualCursor) expandedCursor += (this.nativePasteLengths.get(token[0]) ?? token[0].length) - token[0].length;
-            }
+            const expandedCursor = this.expandedDraftCursor(before, actualCursor);
             super.setText(expandedDraft);
             this.nativePasteLengths.clear();
             this.markers.restore(expandedRanges);

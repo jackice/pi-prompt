@@ -220,9 +220,10 @@ export class AttachmentGraphics {
       const rowsPerGroup = Math.floor(limit / groups);
       const pictureRows = Math.min(this.configuration.maxHeightCells, Math.max(0, rowsPerGroup - 2));
       const allText = items.length > 0 && items.every(item => item.kind === "text-file");
+      const hasTextFile = items.some(item => item.kind === "text-file");
       const imagesReady = this.facts.enabled && !this.checkingTerminal && this.configuration.enabled;
       const canCards = !this.closing && this.configuration.enabled && columnsAvailable >= 30 && pictureRows >= 1 &&
-        (allText || imagesReady);
+        (allText || hasTextFile || imagesReady);
       if (!canCards) {
         appendText();
       } else {
@@ -246,9 +247,16 @@ export class AttachmentGraphics {
             true)).join(" "));
           const pictures = group.map(item => {
             if (item.kind !== "text-file") {
-              return this.flushing
-                ? this.preview.render(item.id, imageWidth, pictureRows)
-                : this.preview.renderStatic(item.id, imageWidth, pictureRows);
+              if (imagesReady) {
+                return this.flushing
+                  ? this.preview.render(item.id, imageWidth, pictureRows)
+                  : this.preview.renderStatic(item.id, imageWidth, pictureRows);
+              }
+              const fallback = [state(item)].filter(Boolean);
+              return fallback.map(value => {
+                const line = text(value, imageWidth);
+                return line + " ".repeat(Math.max(0, imageWidth - visibleWidth(line)));
+              });
             }
             const body = [item.name, ...(item.previewLines ?? []).slice(0, 3)];
             const rows: string[] = [];
@@ -263,7 +271,7 @@ export class AttachmentGraphics {
             lines.push(group.map((item, index) => {
               const edge = color(borderToken(item), "│");
               const line = pictures[index]?.[row];
-              if (item.kind === "text-file") {
+              if (item.kind === "text-file" || !imagesReady) {
                 const value = text(line ?? "", imageWidth);
                 return edge + value + " ".repeat(Math.max(0, imageWidth - visibleWidth(value))) + edge;
               }

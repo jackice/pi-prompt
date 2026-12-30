@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { savePasteFile } from "../../src/attachments/paste-file.ts";
 import { AttachmentStore } from "../../src/attachments/store.ts";
+import { BandEditor } from "../../src/composer/native-editor.ts";
 import {
   AttachmentSubmission,
   type SubmissionDraftPort,
@@ -155,6 +156,147 @@ describe("text-file attachment submission", () => {
     expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
     expect(f.restoreDraft).not.toHaveBeenCalled();
     expect(f.store.list()).toEqual([]);
+  });
+
+  it("真实 BandEditor 校验失败后恢复完整草稿并再次提交", async () => {
+    const agentDir = await mkdtemp(join(tmpdir(), "paste-band-submit-"));
+    cleanups.push(() => rm(agentDir, { recursive: true, force: true }));
+    const ctx = {
+      hasUI: true, isIdle: () => true, model: { input: ["text", "image"] },
+      ui: { notify: vi.fn(), confirm: vi.fn(async () => true), getEditorText: vi.fn(() => ""), setEditorText: vi.fn() },
+      sessionManager: {
+        getSessionId: () => "session-1", getLeafId: () => null,
+        getEntries: () => [], getBranch: () => [],
+        getSessionFile: () => join(agentDir, "session.jsonl"),
+      },
+    } as unknown as ExtensionContext;
+    const pi = { sendUserMessage: vi.fn(), appendEntry: vi.fn() } as unknown as ExtensionAPI;
+    const store = new AttachmentStore({
+      maxCount: 8,
+      prepare: async () => ({ mimeType: "image/png", imageData: image.data, width: 2, height: 3 }),
+    });
+    let editor!: BandEditor;
+    const submission = new AttachmentSubmission(store, pi, vi.fn(), {
+      agentDir,
+      draft: {
+        take: expandedText => editor.takeSubmissionDraft(expandedText),
+        restore: snapshot => editor.restoreSubmissionDraft(snapshot),
+      },
+    });
+    const tui = { mode: "fullscreen", terminal: { rows: 24, columns: 80 }, requestRender: () => {} } as never;
+    const theme = { borderColor: (text: string) => text, selectList: {} } as never;
+    const keybindings = { matches: () => false } as never;
+    editor = new BandEditor(tui, theme, keybindings, {
+      renderBands: () => ({ status: "" }),
+      renderTitle: () => "test",
+      prefix: () => "> ",
+      ascii: () => false,
+      attachmentDraft: {
+        list: () => store.list(),
+        remove: id => store.remove(id),
+        restore: id => store.restore(id),
+      },
+      attachmentGate: input => submission.checkGate(ctx, input),
+      attachmentWarning: message => ctx.ui.notify(message, "warning"),
+    });
+    cleanups.push(async () => { submission.dispose(); store.dispose(); });
+    const inline = Array.from({ length: 12 }, (_, index) => `inline-${index}`).join("\n");
+    editor.setText("分析");
+    editor.applyPasteMode("inline", inline);
+    const begun = store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: 8, previewLines: ["original"] });
+    const saved = await savePasteFile({ agentDir, sessionId: "session-1", text: "original", id: begun.id });
+    store.completeTextFile(begun.id, {
+      path: saved.path, sha256: saved.sha256, reference: saved.reference,
+      title: saved.title, lines: saved.lines, bytes: saved.bytes, previewLines: saved.previewLines,
+    });
+    store.add("image.png");
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    editor.syncAttachments();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const text = submit.mock.calls[0]![0] as string;
+    expect(text).toBe("分析" + inline + saved.reference);
+    await writeFile(saved.path, "tampered");
+    expect(await submission.input({ type: "input", source: "interactive", text }, ctx)).toEqual({ action: "handled" });
+    expect(editor.getText()).toContain(inline);
+    expect(editor.getText()).toContain("▧ #1▧ #2");
+    expect(editor.attachmentText()).toBe(text);
+    await writeFile(saved.path, "original");
+    submit.mockClear();
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith(text);
+    expect(await submission.input({ type: "input", source: "interactive", text }, ctx)).toMatchObject({
+      action: "transform", text, images: [image],
+    });
+  });
+
+  it("真实 BandEditor 校验失败恢复后删除 marker 再提交剩余正文", async () => {
+    const agentDir = await mkdtemp(join(tmpdir(), "paste-band-delete-"));
+    cleanups.push(() => rm(agentDir, { recursive: true, force: true }));
+    const ctx = {
+      hasUI: true, isIdle: () => true, model: { input: ["text", "image"] },
+      ui: { notify: vi.fn(), confirm: vi.fn(async () => true), getEditorText: vi.fn(() => ""), setEditorText: vi.fn() },
+      sessionManager: {
+        getSessionId: () => "session-1", getLeafId: () => null,
+        getEntries: () => [], getBranch: () => [],
+        getSessionFile: () => join(agentDir, "session.jsonl"),
+      },
+    } as unknown as ExtensionContext;
+    const pi = { sendUserMessage: vi.fn(), appendEntry: vi.fn() } as unknown as ExtensionAPI;
+    const store = new AttachmentStore({
+      maxCount: 8,
+      prepare: async () => ({ mimeType: "image/png", imageData: image.data, width: 2, height: 3 }),
+    });
+    let editor!: BandEditor;
+    const submission = new AttachmentSubmission(store, pi, vi.fn(), {
+      agentDir,
+      draft: {
+        take: expandedText => editor.takeSubmissionDraft(expandedText),
+        restore: snapshot => editor.restoreSubmissionDraft(snapshot),
+      },
+    });
+    editor = new BandEditor(
+      { mode: "fullscreen", terminal: { rows: 24, columns: 80 }, requestRender: () => {} } as never,
+      { borderColor: (text: string) => text, selectList: {} } as never,
+      { matches: () => false } as never,
+      {
+        renderBands: () => ({ status: "" }),
+        renderTitle: () => "test",
+        prefix: () => "> ",
+        ascii: () => false,
+        attachmentDraft: {
+          list: () => store.list(),
+          remove: id => store.remove(id),
+          restore: id => store.restore(id),
+        },
+        attachmentGate: input => submission.checkGate(ctx, input),
+        attachmentWarning: message => ctx.ui.notify(message, "warning"),
+      },
+    );
+    cleanups.push(async () => { submission.dispose(); store.dispose(); });
+    const begun = store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: 8, previewLines: ["original"] });
+    const saved = await savePasteFile({ agentDir, sessionId: "session-1", text: "original", id: begun.id });
+    store.completeTextFile(begun.id, {
+      path: saved.path, sha256: saved.sha256, reference: saved.reference,
+      title: saved.title, lines: saved.lines, bytes: saved.bytes, previewLines: saved.previewLines,
+    });
+    editor.setText("分析");
+    editor.syncAttachments();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const text = submit.mock.calls[0]![0] as string;
+    await writeFile(saved.path, "tampered");
+    expect(await submission.input({ type: "input", source: "interactive", text }, ctx)).toEqual({ action: "handled" });
+    expect(editor.getText()).toBe("分析▧ #1");
+    editor.handleInput("\x7f");
+    expect(editor.getText()).toBe("分析");
+    expect(store.list()).toEqual([]);
+    submit.mockClear();
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("分析");
+    expect(await submission.input({ type: "input", source: "interactive", text: "分析" }, ctx)).toBeUndefined();
   });
 
   it("32 个文件导致 pi-prompt.pastes 超过 64 KiB 时提交前阻止并提示预算", async () => {

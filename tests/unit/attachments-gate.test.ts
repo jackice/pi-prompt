@@ -67,6 +67,10 @@ describe("BandEditor 前置终端输入预检", () => {
   async function editorWith(
     gate: (input: { mode: AttachmentGateMode; hasText: boolean; hasMarkers: boolean }) => AttachmentGateDecision =
       vi.fn(() => ({ allow: true as const, mode: "text" as const })),
+    options: {
+      pasteMenu?: unknown;
+      items?: Array<{ id: string; ordinal: number; status: string; kind?: string; reference?: string }>;
+    } = {},
   ) {
     const { BandEditor } = await import("../../src/composer/native-editor.ts");
     const keybindings = {
@@ -79,7 +83,7 @@ describe("BandEditor 前置终端输入预检", () => {
     const tui = { mode: "fullscreen", terminal: { rows: 24, columns: 80 }, requestRender: () => {} };
     const theme = { borderColor: (text: string) => text, selectList: {} };
     const warning = vi.fn();
-    const items = [{ id: "a1", ordinal: 1, status: "ready" }];
+    const items = options.items ?? [{ id: "a1", ordinal: 1, status: "ready" }];
     const editor = new BandEditor(tui as never, theme as never, keybindings as never, {
       renderTitle: () => "",
       renderBands: () => ({ status: "" }),
@@ -88,10 +92,57 @@ describe("BandEditor 前置终端输入预检", () => {
       attachmentDraft: { list: () => items, remove: () => true },
       attachmentGate: gate,
       attachmentWarning: warning,
+      ...(options.pasteMenu ? { pasteMenu: options.pasteMenu as never } : {}),
     });
     (editor as unknown as { focused: boolean }).focused = true;
     return { editor, gate, warning };
   }
+
+  it("Applying 阶段拦截 Enter/Alt+Enter，保留正文、marker 与附件身份", async () => {
+    const REF = "[Local attachment: paste-11111111-1111-4111-8111-111111111111.md; read path: \"/tmp/x.md\"]";
+    const menu = {
+      open: () => false, enqueue: () => true, enqueueInput: () => true, enqueueMedia: () => true,
+      active: () => true, visible: () => false, escape: () => {},
+    };
+    const gate = vi.fn(() => ({ allow: false as const, reason: "not_ready" as const, message: "preparing" }));
+    const items = [{ id: "f1", ordinal: 1, status: "preparing", kind: "text-file", reference: REF }];
+    const { editor, warning } = await editorWith(gate, { pasteMenu: menu, items });
+    editor.setText("正文");
+    editor.syncAttachments();
+    expect(editor.getText()).toBe("正文[file #1]");
+    expect(editor.preflightTerminalInput("\r")).toEqual({ consume: true });
+    expect(editor.preflightTerminalInput("\x1b\r")).toEqual({ consume: true });
+    expect(editor.getText()).toBe("正文[file #1]");
+    expect(editor.attachmentText()).toBe("正文" + REF);
+    expect(gate).toHaveBeenCalledWith(expect.objectContaining({ mode: "text", hasText: true, hasMarkers: true }));
+    expect(gate).toHaveBeenCalledWith(expect.objectContaining({ mode: "followUp" }));
+    expect(warning).toHaveBeenCalledWith("preparing");
+  });
+
+  it("Applying 阶段即使附件门禁放行也拦截提交并保留草稿", async () => {
+    const menu = {
+      open: () => false, enqueue: () => true, enqueueInput: () => true, enqueueMedia: () => true,
+      active: () => true, visible: () => false, escape: () => {},
+    };
+    const gate = vi.fn(() => ({ allow: true as const, mode: "text" as const }));
+    const { editor, warning } = await editorWith(gate, { pasteMenu: menu });
+    editor.setText("草稿正文");
+    expect(editor.preflightTerminalInput("\r")).toEqual({ consume: true });
+    expect(editor.getText()).toBe("草稿正文");
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("准备中"));
+  });
+
+  it("菜单可见（MenuPending）期间 Enter 交还 overlay，不误触附件门禁", async () => {
+    const menu = {
+      open: () => false, enqueue: () => true, enqueueInput: () => true, enqueueMedia: () => true,
+      active: () => true, visible: () => true, escape: () => {},
+    };
+    const gate = vi.fn(() => ({ allow: false as const, reason: "not_ready" as const, message: "preparing" }));
+    const { editor } = await editorWith(gate, { pasteMenu: menu });
+    editor.setText("正文");
+    expect(editor.preflightTerminalInput("\r")).toBeUndefined();
+    expect(gate).not.toHaveBeenCalled();
+  });
 
   it("阻断提交时消费输入并保留草稿/标记，允许时交还宿主", async () => {
     const { editor, gate, warning } = await editorWith(

@@ -19,6 +19,7 @@ function setup(active = false) {
     enqueueInput: vi.fn(() => true),
     enqueueMedia: vi.fn(() => true),
     active: vi.fn(() => menuActive),
+    visible: vi.fn(() => menuActive),
     escape: vi.fn(),
   };
   const tui = {
@@ -187,6 +188,7 @@ describe("BandEditor paste menu integration", () => {
       enqueueInput: data => controller.enqueueInput(data),
       enqueueMedia: (paths, raw) => controller.enqueueMedia(paths, raw),
       active: () => controller.active(),
+      visible: () => controller.visible(),
       escape: () => controller.escape(),
     };
     const tui = { mode: "fullscreen", terminal: { rows: 24, columns: 80 }, requestRender: () => {} } as unknown as TUI;
@@ -259,6 +261,100 @@ describe("BandEditor text-file markers", () => {
     editor.onSubmit = submit;
     editor.handleInput("\r");
     expect(submit).toHaveBeenCalledExactlyOnceWith("请分析" + REF);
+  });
+
+  it("Inline + Local file 失败恢复后保留完整 Inline 原文与 marker 身份，并可再次提交", () => {
+    const items: Array<{ id: string; ordinal: number; status: string; kind?: string; reference?: string }> = [];
+    const editor = fileEditor(items);
+    const inline = Array.from({ length: 12 }, (_, index) => `inline-${index}`).join("\n");
+    editor.setText("请分析");
+    editor.applyPasteMode("inline", inline);
+    expect(editor.getText()).toContain("[paste #1 +12 lines]");
+    items.push({ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF });
+    editor.syncAttachments();
+    expect(editor.getText()).toContain("▧ #1");
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const expanded = "请分析" + inline + REF;
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expanded);
+    const draft = editor.takeSubmissionDraft(expanded)!;
+    expect(draft.text).toContain(inline);
+    expect(draft.text).toContain("▧ #1");
+    expect(draft.text).not.toContain("[paste #1");
+    editor.setText("");
+    expect(editor.restoreSubmissionDraft(draft)).toBe(true);
+    expect(editor.getText()).toContain(inline);
+    expect(editor.getText()).toContain("▧ #1");
+    expect(editor.attachmentText()).toBe(expanded);
+    const resubmit = vi.fn();
+    editor.onSubmit = resubmit;
+    editor.handleInput("\r");
+    expect(resubmit).toHaveBeenCalledExactlyOnceWith(expanded);
+  });
+
+  it("多个 Inline、图片与多个 Local file 恢复后保留完整正文、marker 顺序与附件身份", () => {
+    const REF2 = REF.replace("11111111", "22222222");
+    const REF3 = REF.replace("11111111", "33333333");
+    const items: Array<{ id: string; ordinal: number; status: string; kind?: string; reference?: string }> = [];
+    const editor = fileEditor(items);
+    const first = Array.from({ length: 11 }, (_, index) => `first-${index}`).join("\n");
+    const second = Array.from({ length: 12 }, (_, index) => `second-${index}`).join("\n");
+    editor.setText("前缀");
+    editor.applyPasteMode("inline", first);
+    editor.applyPasteMode("inline", second);
+    items.push(
+      { id: "m1", ordinal: 1, status: "ready", kind: "image" },
+      { id: "f2", ordinal: 2, status: "ready", kind: "text-file", reference: REF2 },
+      { id: "f3", ordinal: 3, status: "ready", kind: "text-file", reference: REF3 },
+    );
+    editor.syncAttachments();
+    expect(editor.getText()).toContain("[paste #1 +11 lines]");
+    expect(editor.getText()).toContain("[paste #2 +12 lines]");
+    expect(editor.getText()).toContain("▧ #1▧ #2▧ #3");
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const expanded = "前缀" + first + second + REF2 + REF3;
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expanded);
+    const draft = editor.takeSubmissionDraft(expanded)!;
+    expect(draft.text).toContain(first);
+    expect(draft.text).toContain(second);
+    expect(draft.text).toContain("▧ #1▧ #2▧ #3");
+    expect(draft.ranges.map(range => range.id)).toEqual(["m1", "f2", "f3"]);
+    editor.setText("");
+    expect(editor.restoreSubmissionDraft(draft)).toBe(true);
+    expect(editor.getText()).toContain(first);
+    expect(editor.getText()).toContain(second);
+    expect(editor.attachmentText()).toBe(expanded);
+    const resubmit = vi.fn();
+    editor.onSubmit = resubmit;
+    editor.handleInput("\r");
+    expect(resubmit).toHaveBeenCalledExactlyOnceWith(expanded);
+  });
+
+  it("Inline 与 Local file 恢复后删除 marker 再提交只发送剩余正文", () => {
+    const items: Array<{ id: string; ordinal: number; status: string; kind?: string; reference?: string }> = [];
+    const editor = fileEditor(items);
+    const inline = Array.from({ length: 12 }, (_, index) => `inline-${index}`).join("\n");
+    editor.setText("请分析");
+    editor.applyPasteMode("inline", inline);
+    items.push({ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF });
+    editor.syncAttachments();
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    const expanded = "请分析" + inline + REF;
+    const draft = editor.takeSubmissionDraft(expanded)!;
+    editor.setText("");
+    editor.restoreSubmissionDraft(draft);
+    editor.handleInput("\x7f");
+    expect(editor.getText()).toBe("请分析" + inline);
+    expect(items).toEqual([]);
+    const resubmit = vi.fn();
+    editor.onSubmit = resubmit;
+    editor.handleInput("\r");
+    expect(resubmit).toHaveBeenCalledExactlyOnceWith("请分析" + inline);
   });
 
   it("提交后可取回草稿快照，恢复原始文本与文本文件 marker 身份", () => {

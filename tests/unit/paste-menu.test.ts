@@ -183,6 +183,7 @@ describe("PasteMenuController", () => {
     f.pending.shift()!.resolve("local-file");
     await flush();
     expect(f.controller.active()).toBe(true);
+    expect(f.controller.visible()).toBe(false);
     const short = request("short");
     expect(f.controller.open(short)).toBe(true);
     expect(f.controller.enqueueInput("typed")).toBe(true);

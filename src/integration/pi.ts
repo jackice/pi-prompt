@@ -587,6 +587,7 @@ export class PromptExtension {
         enqueueInput: (data) => runtime.pasteMenu?.enqueueInput(data) ?? false,
         enqueueMedia: (paths, raw) => runtime.pasteMenu?.enqueueMedia(paths, raw) ?? false,
         active: () => runtime.pasteMenu?.active() ?? false,
+        visible: () => runtime.pasteMenu?.visible() ?? false,
         escape: () => runtime.pasteMenu?.escape(),
       } : undefined;
       const editor = new BandEditor(tui, editorTheme, keybindings, {
