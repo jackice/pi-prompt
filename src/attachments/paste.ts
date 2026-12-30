@@ -11,12 +11,17 @@ const SCHEME = /^[a-z][a-z\d+.-]*:/i;
 
 export type MediaPasteEvent =
   | { type: "input"; data: string }
-  | { type: "media"; paths: string[]; raw: string };
+  | { type: "media"; paths: string[]; raw: string }
+  | { type: "text-paste"; text: string; raw: string };
 
 export interface MediaPasteOptions {
   /** UTF-16 code units retained before switching this paste to streaming passthrough. */
   maxPayloadLength?: number;
   maxPaths?: number;
+  /** 完整非媒体帧发出 text-paste，而不是原样 input；默认关闭以保持既有解析契约。 */
+  textPaste?: boolean;
+  /** 可选 UTF-8 字节预算；与 UTF-16 maxPayloadLength 同时生效。 */
+  maxPayloadBytes?: number;
 }
 
 /** Longest suffix that could become a marker on the next feed; at most five units. */
@@ -29,6 +34,7 @@ function markerPrefixLength(text: string, from: number, marker: string): number 
 
 /** Restricted shell word decoding, never expansion or execution. All words must be media. */
 function mediaPaths(payload: string, maxPaths: number): string[] | undefined {
+  if (payload.length > MAX_PAYLOAD_LENGTH) return undefined;
   const paths: string[] = [];
   let word = "";
   let quote: "'" | '"' | undefined;
@@ -95,12 +101,18 @@ export class MediaPasteParser {
   private length = 0;
   private readonly maxPayloadLength: number;
   private readonly maxPaths: number;
+  private readonly textPaste: boolean;
+  private readonly maxPayloadBytes: number | undefined;
+  private bytes = 0;
 
   constructor(options: MediaPasteOptions = {}) {
     this.maxPayloadLength = options.maxPayloadLength ?? MAX_PAYLOAD_LENGTH;
     this.maxPaths = options.maxPaths ?? MAX_PATHS;
+    this.textPaste = options.textPaste === true;
+    this.maxPayloadBytes = options.maxPayloadBytes;
     if (!Number.isSafeInteger(this.maxPayloadLength) || this.maxPayloadLength < 1 ||
-        !Number.isSafeInteger(this.maxPaths) || this.maxPaths < 1) {
+        !Number.isSafeInteger(this.maxPaths) || this.maxPaths < 1 ||
+        (this.maxPayloadBytes !== undefined && (!Number.isSafeInteger(this.maxPayloadBytes) || this.maxPayloadBytes < 1))) {
       throw new RangeError("Media paste limits must be positive safe integers.");
     }
   }
@@ -131,14 +143,21 @@ export class MediaPasteParser {
       const end = text.indexOf(END, offset);
       const stop = end === -1 ? text.length - markerPrefixLength(text, offset, END) : end;
       const segment = text.slice(offset, stop);
-      if (this.mode === "paste" && this.length + segment.length > this.maxPayloadLength) {
+      const segmentBytes = this.maxPayloadBytes === undefined ? segment.length : Buffer.byteLength(segment, "utf8");
+      const overLength = this.length + segment.length > this.maxPayloadLength;
+      const overBytes = this.maxPayloadBytes !== undefined && this.bytes + segmentBytes > this.maxPayloadBytes;
+      if (this.mode === "paste" && (overLength || overBytes)) {
         events.push({ type: "input", data: START + this.parts.join("") + segment });
         this.parts = [];
         this.length = 0;
+        this.bytes = 0;
         this.mode = "passthrough";
       } else if (this.mode === "paste") {
-        if (segment) this.parts.push(segment);
-        this.length += segment.length;
+        if (segment) {
+          this.parts.push(segment);
+          this.length += segment.length;
+          this.bytes += segmentBytes;
+        }
       } else if (segment) {
         events.push({ type: "input", data: segment });
       }
@@ -151,9 +170,12 @@ export class MediaPasteParser {
         const payload = this.parts.join("");
         const raw = START + payload + END;
         const paths = mediaPaths(payload, this.maxPaths);
-        events.push(paths ? { type: "media", paths, raw } : { type: "input", data: raw });
+        events.push(paths
+          ? { type: "media", paths, raw }
+          : this.textPaste ? { type: "text-paste", text: payload, raw } : { type: "input", data: raw });
         this.parts = [];
         this.length = 0;
+        this.bytes = 0;
       } else {
         events.push({ type: "input", data: END });
       }
@@ -169,6 +191,7 @@ export class MediaPasteParser {
     this.tail = "";
     this.parts = [];
     this.length = 0;
+    this.bytes = 0;
     return data ? [{ type: "input", data }] : [];
   }
 }

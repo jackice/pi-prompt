@@ -50,7 +50,7 @@ async function fixture(options: { throwAppend?: boolean; skipAppend?: boolean } 
   store.add("image.png");
   for (let index = 0; index < 8; index += 1) await Promise.resolve();
   const submission = new AttachmentSubmission(store, pi, () => {});
-  const result = submission.input({ type: "input", source: "interactive", text: "h3", images: [] } as never, ctx);
+  const result = await submission.input({ type: "input", source: "interactive", text: "h3", images: [] } as never, ctx);
   if (result?.action !== "transform") throw new Error("expected transform");
   const content = [{ type: "text", text: "h3" }, ...(result.images ?? [])];
   const message = { role: "user" as const, content };

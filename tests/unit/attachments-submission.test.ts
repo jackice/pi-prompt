@@ -59,11 +59,11 @@ describe("AttachmentSubmission", () => {
   });
   it("原生文字只transform一次，保留native顺序，事件/新branch/真实JSONL共同确认后释放", async () => {
     const f = await fixture();
-    const result = f.input("analyze", [native]);
+    const result = await f.input("analyze", [native]);
     expect(result).toEqual({ action: "transform", text: "analyze", images: [native, image] });
     expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
     expect(f.store.list()[0]?.status).toBe("reserved");
-    expect(f.input("second draft")).toEqual({ action: "handled" });
+    expect(await f.input("second draft")).toEqual({ action: "handled" });
     expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("待确认"), "warning");
     expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
     await f.persist(content(result));
@@ -74,15 +74,15 @@ describe("AttachmentSubmission", () => {
 
   it.each(["rpc", "extension"] as const)("%s不附加互动草稿，空输入也不提交", async source => {
     const f = await fixture();
-    expect(f.input("analyze", [native], source)).toBeUndefined();
-    expect(f.input("  ")).toBeUndefined();
+    expect(await f.input("analyze", [native], source)).toBeUndefined();
+    expect(await f.input("  ")).toBeUndefined();
     expect(f.store.list()[0]?.status).toBe("ready");
   });
 
   it("非视觉模型拒绝带附件提交并保留原附件，不追加扩展二进制", async () => {
     const f = await fixture();
     Object.assign(f.ctx, { model: { input: ["text"] } });
-    expect(f.input()).toEqual({ action: "handled" });
+    expect(await f.input()).toEqual({ action: "handled" });
     expect(f.notify).toHaveBeenLastCalledWith(expect.stringContaining("图片"), "warning");
     expect(f.ctx.ui.setEditorText).not.toHaveBeenCalled();
     f.submission.send(f.ctx);
@@ -93,7 +93,7 @@ describe("AttachmentSubmission", () => {
 
   it("预留期间再次交互提交被门禁拒绝，不覆盖新编辑器，不复用附件", async () => {
     const f = await fixture();
-    f.input();
+    await f.input();
     vi.mocked(f.ctx.ui.getEditorText).mockReturnValue("new editor draft");
     const incoming = { type: "input" as const, source: "interactive" as const, text: "second", images: [native] };
     expect(f.submission.input(incoming, f.ctx)).toEqual({ action: "handled" });
@@ -106,8 +106,8 @@ describe("AttachmentSubmission", () => {
 
   it("预留期间另一同内容交互提交被门禁拒绝，不影响原批次确认", async () => {
     const f = await fixture();
-    f.input();
-    expect(f.input("analyze", [{ ...image }])).toEqual({ action: "handled" });
+    await f.input();
+    expect(await f.input("analyze", [{ ...image }])).toEqual({ action: "handled" });
     await f.persist([{ type: "text", text: "analyze" }, image]);
     await f.submission.reconcile(f.ctx);
     expect(f.submission.status()).toContain("空闲");
@@ -130,7 +130,7 @@ describe("AttachmentSubmission", () => {
     expect(sent).toEqual([image]);
     expect(f.submission.status()).toContain("预留");
     await Promise.resolve();
-    expect(f.input("", [...sent], "extension")).toBeUndefined();
+    expect(await f.input("", [...sent], "extension")).toBeUndefined();
     await f.persist(sent);
     await f.submission.reconcile(f.ctx);
     expect(f.store.list()).toEqual([]);
@@ -139,12 +139,12 @@ describe("AttachmentSubmission", () => {
 
   it.each(["foreign-before", "foreign-after", "deep-copy", "changed-text", "own-twice"])("同内容来源%s保守未确认且禁止再次send", async reason => {
     const f = await fixture();
-    if (reason === "foreign-before") f.input("", [{ ...image }], "extension");
+    if (reason === "foreign-before") await f.input("", [{ ...image }], "extension");
     f.submission.send(f.ctx);
     const sent = vi.mocked(f.pi.sendUserMessage).mock.calls[0]![0] as typeof image[];
-    f.input(reason === "changed-text" ? "changed" : "", reason === "deep-copy" ? sent.map(value => ({ ...value })) : [...sent], "extension");
-    if (reason === "foreign-after") f.input("", [{ ...image }], "extension");
-    if (reason === "own-twice") f.input("", [...sent], "extension");
+    await f.input(reason === "changed-text" ? "changed" : "", reason === "deep-copy" ? sent.map(value => ({ ...value })) : [...sent], "extension");
+    if (reason === "foreign-after") await f.input("", [{ ...image }], "extension");
+    if (reason === "own-twice") await f.input("", [...sent], "extension");
     await f.persist(sent);
     await f.submission.reconcile(f.ctx);
     expect(f.store.list()[0]?.status).toBe("reserved");
@@ -155,7 +155,7 @@ describe("AttachmentSubmission", () => {
 
   it.each(["no-event", "copy", "no-disk", "duplicate", "session", "wrong-content"])("缺少可靠证据%s不释放也不自动重发", async reason => {
     const f = await fixture();
-    const result = f.input();
+    const result = await f.input();
     const submitted = content(result);
     await f.persist(reason === "wrong-content" ? "analyze" : submitted, { observe: reason !== "no-event", copy: reason === "copy", disk: reason !== "no-disk" });
     if (reason === "duplicate") await f.persist(submitted);
@@ -170,7 +170,7 @@ describe("AttachmentSubmission", () => {
   it("排除旧同内容记录，且按解码字节摘要匹配换行base64", async () => {
     const f = await fixture();
     await f.persist([{ type: "text", text: "analyze" }, image]);
-    const result = f.input();
+    const result = await f.input();
     const transformed = content(result);
     transformed[1] = { ...image, data: "aGVs\nbG8=" };
     await f.persist(transformed);
@@ -180,7 +180,7 @@ describe("AttachmentSubmission", () => {
 
   it("JSONL过大不可确证时说明原因并保留，不读取无界会话", async () => {
     const f = await fixture();
-    const result = f.input();
+    const result = await f.input();
     await f.persist(content(result));
     await truncate(f.file, 65 * 1024 * 1024);
     await f.submission.reconcile(f.ctx);
@@ -191,7 +191,7 @@ describe("AttachmentSubmission", () => {
 
   it("discard必须真实确认，取消保留；确认期间reset后不得误删新批次", async () => {
     const f = await fixture();
-    f.input();
+    await f.input();
     f.confirm.mockResolvedValueOnce(false);
     await f.submission.discard(f.ctx);
     expect(f.store.list()[0]?.status).toBe("reserved");
@@ -202,7 +202,7 @@ describe("AttachmentSubmission", () => {
     f.submission.reset();
     f.store.add("new.png");
     for (let i = 0; i < 8; i++) await Promise.resolve();
-    f.input("new");
+    await f.input("new");
     decision.resolve(true);
     await discarding;
     expect(f.store.list()).toEqual([expect.objectContaining({ ordinal: 2, status: "reserved" })]);
@@ -212,12 +212,12 @@ describe("AttachmentSubmission", () => {
 
   it("discard不清同会话外来源歧义", async () => {
     const f = await fixture();
-    f.input("analyze", [image], "extension");
-    f.input();
+    await f.input("analyze", [image], "extension");
+    await f.input();
     await f.submission.discard(f.ctx);
     f.store.add("second.png");
     for (let i = 0; i < 8; i++) await Promise.resolve();
-    const result = f.input();
+    const result = await f.input();
     await f.persist(content(result));
     await f.submission.reconcile(f.ctx);
     expect(f.submission.status()).toContain("未确认");
@@ -226,23 +226,23 @@ describe("AttachmentSubmission", () => {
 
   it.each(["reset", "dispose", "session", "branch", "foreign"])("真实JSONL异步读取后重新检查%s，不释放新的或已失去归因的批次", async reason => {
     const f = await fixture();
-    const result = f.input();
+    const result = await f.input();
     await f.persist(content(result));
     const reconciling = f.submission.reconcile(f.ctx);
     if (reason === "session") f.changeSession();
     else if (reason === "branch") f.branch.length = 0;
-    else if (reason === "foreign") f.input("analyze", [{ ...image }], "extension");
+    else if (reason === "foreign") await f.input("analyze", [{ ...image }], "extension");
     else {
       f.submission.reset();
       f.store.add("new.png");
       for (let i = 0; i < 8; i++) await Promise.resolve();
       if (reason === "dispose") f.submission.dispose();
-      else f.input("new");
+      else await f.input("new");
     }
     await reconciling;
     if (reason === "dispose") {
       expect(f.store.list()).toEqual([]);
-      expect(f.input()).toBeUndefined();
+      expect(await f.input()).toBeUndefined();
     } else expect(f.store.list()[0]?.status).toBe("reserved");
   });
 });

@@ -45,6 +45,7 @@ export interface PromptConfig {
   sessionTitle: { autoName: boolean };
   conversationTimer: { enabled: boolean };
   composerPredictions: { enabled: boolean };
+  paste: { enabled: boolean; menuThresholdLines: number; menuThresholdBytes: number };
   attachments: { enabled: boolean; maxCount: number; maxImageBytes: number; video: VideoOptions;
     preview: { enabled: boolean; maxWidthCells: number; maxHeightCells: number; columns: number; maxWidgetRows: number } };
   footerMode: FooterMode;
@@ -88,6 +89,7 @@ const NATIVE_BASE: PromptConfig = {
   sessionTitle: { autoName: true },
   conversationTimer: { enabled: true },
   composerPredictions: { enabled: false },
+  paste: { enabled: true, menuThresholdLines: 50, menuThresholdBytes: 8192 },
   attachments: { enabled: true, maxCount: 8, maxImageBytes: 20 * 1024 * 1024,
     preview: { enabled: true, maxWidthCells: 24, maxHeightCells: 8, columns: 2, maxWidgetRows: 10 },
     video: { enabled: false, ffmpegPath: "ffmpeg", ffprobePath: "ffprobe", frameCount: 6, columns: 3,
@@ -228,6 +230,28 @@ function mergeBase(footerMode: FooterMode, raw: Record<string, unknown>, errors:
       errors.push("composerPredictions 必须仅含布尔 enabled；预测已关闭（已忽略）");
     } else {
       config.composerPredictions.enabled = prediction.enabled === true;
+    }
+  }
+  if (raw.paste !== undefined) {
+    if (!isRecord(raw.paste)) {
+      errors.push("paste 必须是对象（已忽略）");
+    } else {
+      const value = raw.paste;
+      if (value.enabled !== undefined) {
+        if (typeof value.enabled === "boolean") config.paste.enabled = value.enabled;
+        else errors.push("paste.enabled 必须是布尔值（已忽略）");
+      }
+      const parsePasteInteger = (field: "menuThresholdLines" | "menuThresholdBytes", max: number): void => {
+        const rawValue = value[field];
+        if (rawValue === undefined) return;
+        if (typeof rawValue === "number" && Number.isSafeInteger(rawValue) && rawValue >= 1 && rawValue <= max) {
+          config.paste[field] = rawValue;
+        } else {
+          errors.push(`paste.${field} 必须是 1–${max} 的整数（已忽略）`);
+        }
+      };
+      parsePasteInteger("menuThresholdLines", 10000);
+      parsePasteInteger("menuThresholdBytes", 8 * 1024 * 1024);
     }
   }
   if (raw.attachments !== undefined) {

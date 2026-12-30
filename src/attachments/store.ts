@@ -20,10 +20,24 @@ export interface PreparedAttachment {
   height: number;
 }
 
+export interface TextFileMetadata {
+  readonly path: string;
+  readonly sha256: string;
+  readonly reference: string;
+  readonly title: string;
+  readonly lines: number;
+  readonly bytes: number;
+  readonly previewLines: readonly string[];
+}
+
+export interface TextFileSnapshot extends TextFileMetadata {
+  readonly id: string;
+}
+
 export interface DraftAttachment {
   readonly id: string;
   ordinal: number;
-  kind: "image" | "video-contact-sheet";
+  kind: "image" | "video-contact-sheet" | "text-file";
   video?: VideoMetadata;
   status: "preparing" | "ready" | "failed" | "reserved";
   name: string;
@@ -31,6 +45,13 @@ export interface DraftAttachment {
   width?: number;
   height?: number;
   mimeType?: string;
+  path?: string;
+  sha256?: string;
+  reference?: string;
+  title?: string;
+  lines?: number;
+  bytes?: number;
+  previewLines?: readonly string[];
   error?: { code: string; message: string; retryable: boolean };
 }
 
@@ -38,7 +59,10 @@ export type AttachmentPreparer = (path: string, signal: AbortSignal) => Promise<
 
 export interface AttachmentSnapshot {
   readonly attachmentIds: readonly string[];
+  readonly mediaIds?: readonly string[];
+  readonly fileIds?: readonly string[];
   readonly images: readonly { readonly type: "image"; readonly mimeType: string; readonly data: string }[];
+  readonly files?: readonly TextFileSnapshot[];
 }
 
 const PREPARATION_MESSAGES: Readonly<Record<string, string>> = {
@@ -46,6 +70,7 @@ const PREPARATION_MESSAGES: Readonly<Record<string, string>> = {
   ATTACHMENT_NOT_FILE: "请选择普通图片文件。",
   ATTACHMENT_TOO_LARGE: "图片文件超过字节限制。",
   ATTACHMENT_INVALID_IMAGE: "图片内容损坏或格式不受支持。",
+  PASTE_WRITE_FAILED: "粘贴文件写入失败。",
   ATTACHMENT_DIMENSIONS: "图片尺寸超出安全限制。",
   VIDEO_DISABLED: "视频功能未启用，请显式开启attachments.video.enabled。",
   VIDEO_TOOL_MISSING: "视频工具不可用，请检查FFmpeg和ffprobe。",
@@ -67,6 +92,7 @@ export class AttachmentStore {
   readonly #maxCount: number;
   readonly #prepare: AttachmentPreparer;
   readonly #entries = new Map<string, Entry>();
+  readonly #archived = new Map<string, Entry>();
   readonly #listeners = new Set<() => void>();
   #queue: Entry[] = [];
   #active = 0;
@@ -89,6 +115,7 @@ export class AttachmentStore {
       ...draft,
       ...(draft.error ? { error: Object.freeze({ ...draft.error }) } : {}),
       ...(draft.video ? { video: Object.freeze({ ...draft.video }) } : {}),
+      ...(draft.previewLines ? { previewLines: Object.freeze([...draft.previewLines]) } : {}),
     })));
   }
 
@@ -101,7 +128,7 @@ export class AttachmentStore {
 
   add(path: string): string {
     this.#assertMutable();
-    if (this.#entries.size >= this.#maxCount) {
+    if (this.#mediaCount() >= this.#maxCount) {
       throw Object.assign(new Error("附件数量已达上限。"), { code: "ATTACHMENT_LIMIT" });
     }
     const id = randomUUID();
@@ -125,15 +152,101 @@ export class AttachmentStore {
     return id;
   }
 
+  beginTextFile(input: { title: string; lines: number; bytes: number; previewLines?: readonly string[] }): { id: string; ordinal: number } {
+    this.#assertMutable();
+    if (this.#textFileCount() >= 32) {
+      throw Object.assign(new Error("粘贴文件数量已达上限（32）。"), { code: "PASTE_LIMIT" });
+    }
+    const id = randomUUID();
+    const ordinal = ++this.#ordinal;
+    const draft: DraftAttachment = {
+      id,
+      ordinal,
+      kind: "text-file",
+      status: "preparing",
+      name: `paste-${ordinal}.md`,
+      generation: 1,
+      title: input.title,
+      lines: input.lines,
+      bytes: input.bytes,
+      previewLines: input.previewLines ? [...input.previewLines] : [],
+    };
+    this.#entries.set(id, { draft, path: "", controller: new AbortController() });
+    this.#emit();
+    return { id, ordinal };
+  }
+
+  completeTextFile(id: string, metadata: TextFileMetadata): boolean {
+    this.#assertMutable();
+    const entry = this.#entries.get(id);
+    if (!entry || entry.draft.kind !== "text-file" || entry.draft.status !== "preparing") return false;
+    Object.assign(entry.draft, {
+      status: "ready",
+      path: metadata.path,
+      sha256: metadata.sha256,
+      reference: metadata.reference,
+      title: metadata.title,
+      lines: metadata.lines,
+      bytes: metadata.bytes,
+      previewLines: [...metadata.previewLines],
+    });
+    this.#emit();
+    return true;
+  }
+
+  failTextFile(id: string, message: string): boolean {
+    this.#assertMutable();
+    const entry = this.#entries.get(id);
+    if (!entry || entry.draft.kind !== "text-file" || entry.draft.status !== "preparing") return false;
+    entry.draft.status = "failed";
+    entry.draft.error = { code: "PASTE_WRITE_FAILED", message, retryable: false };
+    this.#emit();
+    return true;
+  }
+
   remove(id: string): boolean {
     this.#assertMutable();
     const entry = this.#entries.get(id);
     if (!entry) return false;
+    if (entry.draft.kind === "text-file") {
+      this.#entries.delete(id);
+      this.#archived.set(id, entry);
+      this.#emit();
+      return true;
+    }
     entry.controller.abort();
     this.#entries.delete(id);
     this.#queue = this.#queue.filter((queued) => queued !== entry);
     delete entry.prepared;
     entry.path = "";
+    this.#emit();
+    return true;
+  }
+
+  restore(id: string): boolean {
+    if (this.#disposed || this.#reserved) return false;
+    const entry = this.#archived.get(id);
+    if (!entry || this.#entries.has(id)) return false;
+    this.#archived.delete(id);
+    this.#entries.set(id, entry);
+    this.#emit();
+    return true;
+  }
+
+  /** 写入失败或会话失效后的文本文件永久丢弃，不允许 Undo 恢复失败的 chip。 */
+  discard(id: string): boolean {
+    if (this.#disposed) return false;
+    const entry = this.#entries.get(id);
+    const archived = this.#archived.get(id);
+    if (!entry && !archived) return false;
+    if (entry && entry.draft.kind !== "text-file") return false;
+    if (entry) {
+      entry.controller.abort();
+      this.#entries.delete(id);
+      delete entry.prepared;
+      entry.path = "";
+    }
+    this.#archived.delete(id);
     this.#emit();
     return true;
   }
@@ -148,7 +261,7 @@ export class AttachmentStore {
   retry(id: string): boolean {
     this.#assertMutable();
     const entry = this.#entries.get(id);
-    if (!entry || entry.draft.status !== "failed") return false;
+    if (!entry || entry.draft.status !== "failed" || entry.draft.kind === "text-file") return false;
     entry.draft.generation++;
     entry.draft.status = "preparing";
     delete entry.draft.error;
@@ -177,13 +290,28 @@ export class AttachmentStore {
     if (this.#disposed || this.#reserved || this.#entries.size === 0) return undefined;
     const entries = Array.from(this.#entries.values()).filter(({ draft }) => draft.status === "ready");
     if (entries.length === 0) return undefined;
-    const images = entries.map((entry) => Object.freeze({
+    const mediaEntries = entries.filter(({ draft }) => draft.kind !== "text-file");
+    const fileEntries = entries.filter(({ draft }) => draft.kind === "text-file");
+    const images = mediaEntries.map((entry) => Object.freeze({
       type: "image" as const, mimeType: entry.prepared!.mimeType, data: entry.prepared!.imageData,
+    }));
+    const files = fileEntries.map(({ draft }) => Object.freeze({
+      id: draft.id,
+      path: draft.path!,
+      sha256: draft.sha256!,
+      reference: draft.reference!,
+      title: draft.title!,
+      lines: draft.lines!,
+      bytes: draft.bytes!,
+      previewLines: Object.freeze([...(draft.previewLines ?? [])]),
     }));
     for (const { draft } of entries) draft.status = "reserved";
     const snapshot = Object.freeze({
       attachmentIds: Object.freeze(entries.map(({ draft }) => draft.id)),
+      mediaIds: Object.freeze(mediaEntries.map(({ draft }) => draft.id)),
+      fileIds: Object.freeze(fileEntries.map(({ draft }) => draft.id)),
       images: Object.freeze(images),
+      files: Object.freeze(files),
     });
     this.#reserved = snapshot;
     this.#emit();
@@ -214,6 +342,18 @@ export class AttachmentStore {
     this.#emit();
   }
 
+  #mediaCount(): number {
+    let count = 0;
+    for (const { draft } of this.#entries.values()) if (draft.kind !== "text-file") count++;
+    return count;
+  }
+
+  #textFileCount(): number {
+    let count = 0;
+    for (const { draft } of this.#entries.values()) if (draft.kind === "text-file") count++;
+    return count;
+  }
+
   #assertMutable(): void {
     if (this.#disposed) throw Object.assign(new Error("附件管理已关闭。"), { code: "ATTACHMENT_DISPOSED" });
     if (this.#reserved) throw Object.assign(new Error("附件正等待提交确认，暂不可修改。"), { code: "ATTACHMENT_RESERVED" });
@@ -226,6 +366,7 @@ export class AttachmentStore {
       delete entry.prepared;
     }
     this.#entries.clear();
+    this.#archived.clear();
     this.#queue.length = 0;
   }
 

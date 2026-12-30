@@ -44,6 +44,15 @@ import { isVideoPath, prepareVideoContactSheet } from "../attachments/video.ts";
 import { AttachmentCommands, describeAttachment } from "../attachments/commands.ts";
 import { AttachmentGraphics } from "../attachments/widget.ts";
 import { AttachmentSubmission } from "../attachments/submission.ts";
+import { formatPasteTitle, shouldShowPasteMenu, type TextPasteRequest } from "../attachments/text-paste.ts";
+import { pastePreviewLines, savePasteFile } from "../attachments/paste-file.ts";
+import {
+  PasteMenuComponent,
+  PasteMenuController,
+  type PasteMenuHandle,
+  type PasteMenuPort,
+  type PasteMode,
+} from "../composer/paste-menu.ts";
 
 export interface PredictionIntegrationDependencies {
   provider: PredictionProvider;
@@ -82,7 +91,10 @@ interface Runtime {
   conversationInterval?: NodeJS.Timeout | undefined;
   lastRateAt: number;
   attachments?: AttachmentCommands;
+  attachmentStore?: AttachmentStore;
   attachmentSubmission?: AttachmentSubmission;
+  pasteMenu?: PasteMenuController | undefined;
+  terminalInputUnsubscribe?: (() => void) | undefined;
   editor?: BandEditor | undefined;
   predictionMessages?: WeakMap<object, PredictionOrigin>;
   predictionInput?: { text: string; origin: PredictionOrigin; approved: boolean } | undefined;
@@ -149,7 +161,10 @@ export class PromptExtension {
     });
     const retire = (_event: unknown, ctx: ExtensionContext) => {
       this.retirePrediction(ctx);
-      if (this.runtime && sameSession(ctx, this.runtime.ctx)) this.runtime.attachments?.retire();
+      if (this.runtime && sameSession(ctx, this.runtime.ctx)) {
+        this.runtime.attachments?.retire();
+        this.runtime.pasteMenu?.cancel();
+      }
     };
     this.pi.on("session_before_tree", retire);
     this.pi.on("session_before_switch", retire);
@@ -256,6 +271,7 @@ export class PromptExtension {
     this.pi.on("session_tree", (_event, ctx) => {
       const runtime = this.runtime;
       if (!runtime || !sameSession(ctx, runtime.ctx)) return;
+      runtime.pasteMenu?.cancel();
       runtime.attachmentSubmission?.reset();
       runtime.attachments?.clear();
       runtime.conversation = undefined;
@@ -355,27 +371,39 @@ export class PromptExtension {
         "warning",
       );
     }
-    if (attachmentsReady) {
+    const storeReady = (runtime.config.attachments.enabled || runtime.config.paste.enabled) &&
+      runtime.config.shape !== "native" && editorAvailable;
+    if (storeReady) {
       const store = new AttachmentStore({
         maxCount: runtime.config.attachments.maxCount,
         prepare: (path, signal) => isVideoPath(path)
           ? prepareVideoContactSheet(path, signal, runtime.config.attachments.video)
           : prepareLocalAttachment(path, signal, runtime.config.attachments.maxImageBytes),
       });
+      runtime.attachmentStore = store;
       runtime.attachmentSubmission = new AttachmentSubmission(store, this.pi, () => runtime.scheduler.requestThrottled());
-      const graphics = new AttachmentGraphics(store, ctx, () => this.pi.getSettings?.().terminal ?? {},
-        runtime.config.attachments.preview, () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; },
-        { status: () => runtime.attachmentSubmission?.status() ?? "无待确认提交", describe: describeAttachment,
-        });
-      runtime.attachments = new AttachmentCommands(store, ctx,
-        () => { runtime.editor?.syncAttachments(); runtime.scheduler.requestThrottled(); }, tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
-      if (typeof ctx.ui.onTerminalInput === "function") {
-        ctx.ui.onTerminalInput(data => {
-          const editor = runtime.editor;
-          if (!editor || this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return undefined;
-          return editor.preflightTerminalInput(data);
+      if (attachmentsReady) {
+        const graphics = new AttachmentGraphics(store, ctx, () => this.pi.getSettings?.().terminal ?? {},
+          runtime.config.attachments.preview, () => runtime.scheduler.requestThrottled(), tui => { runtime.tui ??= tui; },
+          { status: () => runtime.attachmentSubmission?.status() ?? "无待确认提交", describe: describeAttachment,
+          });
+        runtime.attachments = new AttachmentCommands(store, ctx,
+          () => { runtime.editor?.syncAttachments(); runtime.scheduler.requestThrottled(); }, tui => { runtime.tui ??= tui; }, runtime.attachmentSubmission, graphics);
+      } else {
+        store.subscribe(() => {
+          runtime.editor?.syncAttachments();
+          runtime.scheduler.requestThrottled();
         });
       }
+    }
+    const pasteReady = runtime.config.paste.enabled && runtime.config.shape !== "native" && editorAvailable;
+    if ((attachmentsReady || pasteReady) && typeof ctx.ui.onTerminalInput === "function") {
+      const unsubscribe = ctx.ui.onTerminalInput(data => {
+        const editor = runtime.editor;
+        if (!editor || this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return undefined;
+        return editor.preflightTerminalInput(data);
+      });
+      if (typeof unsubscribe === "function") runtime.terminalInputUnsubscribe = unsubscribe;
     }
     this.startPrediction(runtime);
     if (usesGit(this.config)) this.startGit(runtime);
@@ -388,9 +416,13 @@ export class PromptExtension {
     const runtime = this.runtime;
     if (!runtime) return;
     this.runtime = undefined;
+    runtime.pasteMenu?.dispose();
+    runtime.terminalInputUnsubscribe?.();
+    runtime.terminalInputUnsubscribe = undefined;
     runtime.editor?.cancelMediaInput();
     runtime.attachmentSubmission?.dispose();
-    const attachmentsClosed = runtime.attachments?.dispose(quit);
+    const attachmentsClosed = runtime.attachments?.dispose(quit) ?? Promise.resolve();
+    if (!runtime.attachments) runtime.attachmentStore?.dispose();
     this.prediction?.dispose();
     this.stopConversationWatch(runtime);
     runtime.store.dispose();
@@ -415,6 +447,82 @@ export class PromptExtension {
     ctx.ui.notify(message, "warning");
   }
 
+  private openPasteMenu(runtime: Runtime, request: TextPasteRequest): PasteMenuHandle {
+    const ctx = runtime.ctx;
+    let doneFn: ((mode: PasteMode | undefined) => void) | undefined;
+    let pending: { readonly mode: PasteMode | undefined } | undefined;
+    let closed = false;
+    const close = (mode: PasteMode | undefined): void => {
+      if (closed) return;
+      closed = true;
+      if (doneFn) doneFn(mode);
+      else pending = { mode };
+    };
+    const result = ctx.ui.custom<PasteMode | undefined>((tui, theme, keybindings, done) => {
+      doneFn = done;
+      if (pending) {
+        const pendingMode = pending.mode;
+        pending = undefined;
+        done(pendingMode);
+      }
+      return new PasteMenuComponent(theme, keybindings, {
+        request,
+        ascii: runtime.config.icons === "ascii",
+        rows: () => tui.terminal.rows,
+        done: mode => close(mode),
+      });
+    }, { overlay: true, blocked: { kind: "question", message: "Choose paste mode" } }).catch(() => undefined);
+    return { result, close };
+  }
+
+  private async applyLocalPasteFile(
+    runtime: Runtime,
+    request: TextPasteRequest,
+    stillCurrent: () => boolean,
+  ): Promise<"applied" | "fallback" | "cancelled"> {
+    const store = runtime.attachmentStore;
+    if (!store || !stillCurrent()) return "cancelled";
+    let begun: { id: string; ordinal: number };
+    try {
+      begun = store.beginTextFile({
+        title: formatPasteTitle(request),
+        lines: request.lines,
+        bytes: request.bytes,
+        previewLines: pastePreviewLines(request.text),
+      });
+    } catch {
+      return "fallback";
+    }
+    try {
+      const saved = await savePasteFile({
+        sessionId: runtime.sessionId,
+        text: request.text,
+        id: begun.id,
+      });
+      if (!stillCurrent()) {
+        try { store.discard(begun.id); } catch { /* 会话已关闭 */ }
+        return "cancelled";
+      }
+      const completed = store.completeTextFile(begun.id, {
+        path: saved.path,
+        sha256: saved.sha256,
+        reference: saved.reference,
+        title: saved.title,
+        lines: saved.lines,
+        bytes: saved.bytes,
+        previewLines: saved.previewLines,
+      });
+      if (!completed) return "cancelled";
+      runtime.scheduler.requestThrottled();
+      return "applied";
+    } catch {
+      try { store.failTextFile(begun.id, "粘贴文件写入失败。"); } catch { /* 会话已关闭 */ }
+      try { store.discard(begun.id); } catch { /* 会话已关闭 */ }
+      runtime.scheduler.requestThrottled();
+      return "fallback";
+    }
+  }
+
   private installEditor(runtime: Runtime): boolean {
     const ctx = runtime.ctx;
     const current = ctx.ui.getEditorComponent();
@@ -426,6 +534,14 @@ export class PromptExtension {
 
     const factory: EditorFactoryFn = (tui, editorTheme, keybindings) => {
       runtime.tui = tui;
+      const pastePort: PasteMenuPort | undefined = runtime.config.paste.enabled ? {
+        open: (request) => shouldShowPasteMenu(request, runtime.config.paste) && (runtime.pasteMenu?.open(request) ?? false),
+        enqueue: (request) => runtime.pasteMenu?.enqueue(request) ?? false,
+        enqueueInput: (data) => runtime.pasteMenu?.enqueueInput(data) ?? false,
+        enqueueMedia: (paths, raw) => runtime.pasteMenu?.enqueueMedia(paths, raw) ?? false,
+        active: () => runtime.pasteMenu?.active() ?? false,
+        escape: () => runtime.pasteMenu?.escape(),
+      } : undefined;
       const editor = new BandEditor(tui, editorTheme, keybindings, {
         renderTitle: (columns) => this.renderTitle(runtime, columns),
         renderBands: (width) => this.renderBands(runtime, width),
@@ -433,29 +549,53 @@ export class PromptExtension {
           ? (runtime.config.icons === "ascii" ? "> " : "❯ ")
           : runtime.config.prefix,
         ascii: () => runtime.config.icons === "ascii",
-        ...(runtime.config.attachments.enabled ? {
+        ...(runtime.config.attachments.enabled || runtime.config.paste.enabled ? {
           attachmentDraft: {
-            list: () => runtime.attachments?.draftEntries() ?? [],
-            remove: (id: string) => runtime.attachments?.removeInline(id) ?? false,
+            list: () => runtime.attachmentStore?.list() ?? [],
+            remove: (id: string) => {
+              if (runtime.attachments) return runtime.attachments.removeInline(id);
+              const store = runtime.attachmentStore;
+              if (!store || store.list().some(item => item.status === "reserved")) return false;
+              try { return store.remove(id); } catch { return false; }
+            },
+            restore: (id: string) => runtime.attachmentStore?.restore(id) ?? false,
           },
           submitAttachments: () => runtime.attachmentSubmission?.sendInline(ctx) ?? false,
           attachmentWarning: (message: string) => ctx.ui.notify(message, "warning"),
           attachmentGate: input => runtime.attachmentSubmission?.checkGate(ctx, input) ?? { allow: true, mode: "native" },
+        } : {}),
+        ...(runtime.config.attachments.enabled ? {
           importMedia: (paths: readonly string[]) => {
-          if (this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return false;
-          if (!runtime.config.attachments.video.enabled && paths.some(isVideoPath)) {
-            ctx.ui.notify("视频附件尚未启用；已保留原输入。请先开启 attachments.video.enabled。", "warning");
-            return false;
-          }
-          return runtime.attachments?.importPaths(paths) ?? false;
-        } } : {}),
+            if (this.runtime !== runtime || !sameSession(runtime.ctx, ctx)) return false;
+            if (!runtime.config.attachments.video.enabled && paths.some(isVideoPath)) {
+              ctx.ui.notify("视频附件尚未启用；已保留原输入。请先开启 attachments.video.enabled。", "warning");
+              return false;
+            }
+            return runtime.attachments?.importPaths(paths) ?? false;
+          },
+        } : {}),
         ...(runtime.config.composerPredictions.enabled ? { prediction: {
           // getCandidate 对非空候选即时复核来源；running 无候选时不必重复读取会话树。
           candidate: () => this.isPredictionOwner(runtime) ? this.prediction?.getCandidate() ?? null : null,
           isCurrent: () => this.isPredictionOwner(runtime) && !runtime.tui?.hasOverlay(),
         } } : {}),
+        ...(pastePort ? {
+          pasteMenu: pastePort,
+          pasteToEditor: (text: string) => ctx.ui.pasteToEditor(text),
+        } : {}),
       });
       runtime.editor = editor;
+      runtime.pasteMenu?.dispose();
+      runtime.pasteMenu = pastePort ? new PasteMenuController({
+        host: {
+          openMenu: request => this.openPasteMenu(runtime, request),
+          applyLocalFile: (request, stillCurrent) => this.applyLocalPasteFile(runtime, request, stillCurrent),
+        },
+        editor,
+        isCurrent: () => this.runtime === runtime && sameSession(runtime.ctx, ctx) &&
+          runtime.editor === editor && runtime.ctx.sessionManager.getSessionId() === runtime.sessionId,
+        shouldOpen: request => shouldShowPasteMenu(request, runtime.config.paste),
+      }) : undefined;
       return editor;
     };
     markFactory(factory);

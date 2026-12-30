@@ -37,6 +37,14 @@ function argument(value: string): string | undefined {
 }
 
 export function describeAttachment(item: DraftAttachment): string {
+  if (item.kind === "text-file") {
+    const meta = [
+      item.lines === undefined ? "" : `${item.lines} lines`,
+      item.bytes === undefined ? "" : `${item.bytes} B`,
+    ].filter(Boolean).join(" · ");
+    const state = item.status === "preparing" ? "Preparing…" : item.status === "failed" ? `Failed · ${item.error?.message ?? "写入失败"}` : meta;
+    return `#${item.ordinal} ${item.title ?? item.name} · ${state}`;
+  }
   const dimensions = item.width && item.height ? ` ${item.width}×${item.height}` : "";
   const error = item.error ? ` · ${item.error.message}` : "";
   const video = item.kind === "video-contact-sheet" ? ` · video-contact-sheet${item.video ? ` · ${item.video.frameCount}帧均匀采样/${item.video.durationSeconds.toFixed(1)}s` : ""}` : "";

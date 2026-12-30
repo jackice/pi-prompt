@@ -39,6 +39,21 @@ describe("config", () => {
     expect(hardError).toBe(true);
     expect(errors[0]).toContain("conversationTimer");
   });
+
+  it("paste 默认启用并使用 50 行 / 8192 字节阈值，非法值独立回退默认且不破坏其他配置", () => {
+    expect(resolveConfig({}).config.paste).toEqual({ enabled: true, menuThresholdLines: 50, menuThresholdBytes: 8192 });
+    const ok = resolveConfig({ brand: { text: "ok" }, paste: { enabled: false, menuThresholdLines: 20, menuThresholdBytes: 1024 } });
+    expect(ok.hardError).toBe(false);
+    expect(ok.config.paste).toEqual({ enabled: false, menuThresholdLines: 20, menuThresholdBytes: 1024 });
+    for (const paste of [null, [], { enabled: "false" }, { menuThresholdLines: 0 }, { menuThresholdLines: 1.5 }, { menuThresholdBytes: Infinity }, { menuThresholdBytes: 8 * 1024 * 1024 + 1 }]) {
+      const result = resolveConfig({ brand: { text: "ok" }, paste });
+      expect(result.hardError).toBe(false);
+      expect(result.config.brand.text).toBe("ok");
+      expect(result.config.paste).toEqual({ enabled: true, menuThresholdLines: 50, menuThresholdBytes: 8192 });
+      expect(result.errors.join(" ")).toContain("paste");
+    }
+  });
+
   it("native 默认只启用紧凑分段", () => {
     const config = defaultConfig("native");
     expect(config.shape).toBe("band");

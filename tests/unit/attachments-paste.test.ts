@@ -117,6 +117,42 @@ describe("MediaPasteParser", () => {
     expect(input(events)).toBe(many);
   });
 
+
+  it("启用 textPaste 后完整非媒体帧发 text-paste，普通输入和分块仍为 input", () => {
+    const parser = new MediaPasteParser({ textPaste: true, maxPayloadLength: 8 * 1024 * 1024 });
+    const raw = wrap("普通文本\n第二行");
+    expect(parser.feed(raw)).toEqual([{ type: "text-paste", text: "普通文本\n第二行", raw }]);
+    expect(parser.feed("前文" + raw + "后文")).toEqual([
+      { type: "input", data: "前文" },
+      { type: "text-paste", text: "普通文本\n第二行", raw },
+      { type: "input", data: "后文" },
+    ]);
+    expect(parser.feed(START.slice(0, 3))).toEqual([]);
+    expect(parser.feed(START.slice(3) + "a" + END.slice(0, 2))).toEqual([]);
+    expect(parser.feed(END.slice(2))).toEqual([{ type: "text-paste", text: "a", raw: wrap("a") }]);
+  });
+
+  it("maxPayloadBytes 按 UTF-8 字节而非 UTF-16 长度限制文本帧", () => {
+    const raw = wrap("中中");
+    const parser = new MediaPasteParser({ textPaste: true, maxPayloadLength: 100, maxPayloadBytes: 5 });
+    const events = parser.feed(raw);
+    expect(events.some(event => event.type === "text-paste")).toBe(false);
+    expect(input(events)).toBe(raw);
+    const ok = new MediaPasteParser({ textPaste: true, maxPayloadLength: 100, maxPayloadBytes: 6 });
+    expect(ok.feed(raw)).toEqual([{ type: "text-paste", text: "中中", raw }]);
+  });
+
+  it("textPaste 仍优先识别媒体路径，超限帧流式回退为 input", () => {
+    const parser = new MediaPasteParser({ textPaste: true, maxPayloadLength: 32 });
+    expect(parser.feed(wrap("/tmp/a.png"))).toEqual([{ type: "media", paths: ["/tmp/a.png"], raw: wrap("/tmp/a.png") }]);
+    const huge = wrap("x".repeat(64));
+    const beforeEnd = huge.slice(0, huge.length - END.length);
+    const events = parser.feed(beforeEnd);
+    expect(events.some(event => event.type === "text-paste")).toBe(false);
+    expect(input(events)).toBe(beforeEnd);
+    expect(input(parser.feed(END))).toBe(END);
+  });
+
   it("普通转义序列与伪marker不丢字节，嵌套start不劫持原paste", () => {
     for (const plain of ["\x1b[A", "x\x1b[20x", "\x1b\x1b[20x", END]) {
       const { parser, events } = stream([...plain]);

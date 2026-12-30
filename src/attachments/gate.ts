@@ -1,7 +1,7 @@
 export type AttachmentGateMode = "text" | "inline" | "followUp";
 
 export interface AttachmentGateInput {
-  items: readonly { status: string }[];
+  items: readonly { status: string; kind?: string }[];
   attempt: boolean;
   modelSupportsImages: boolean;
   idle: boolean;
@@ -42,7 +42,7 @@ export function decideAttachmentGate(input: AttachmentGateInput): AttachmentGate
       message: "附件仍在准备中：本次不提交任何部分；请等待全部 ready 后再次按 Enter。",
     };
   }
-  if (!input.modelSupportsImages) {
+  if (!input.modelSupportsImages && input.items.some((item) => item.kind !== "text-file")) {
     return {
       allow: false,
       reason: "no_vision",

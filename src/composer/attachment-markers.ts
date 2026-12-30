@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
-export interface AttachmentRange { id: string; start: number; end: number }
+export type AttachmentMarkerKind = "media" | "text-file";
+export interface AttachmentRange { id: string; start: number; end: number; kind?: AttachmentMarkerKind }
 interface TextRange { start: number; end: number }
 const historyLimit = 256;
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -11,8 +12,8 @@ export class AttachmentMarkers {
   private readonly history: { digest: string; ranges: AttachmentRange[] }[] = [];
 
   get ranges(): readonly AttachmentRange[] { return this.current; }
-  add(id: string, ordinal: number, start: number): void {
-    this.current.push({ id, start, end: start + `▧ #${ordinal}`.length });
+  add(id: string, ordinal: number, start: number, kind: AttachmentMarkerKind = "media", token = `▧ #${ordinal}`): void {
+    this.current.push({ id, start, end: start + token.length, ...(kind === "text-file" ? { kind } : {}) });
     this.current.sort((a, b) => a.start - b.start);
   }
   clear(): void { this.current = []; }
@@ -40,11 +41,12 @@ export class AttachmentMarkers {
     }
     return undefined;
   }
-  strip(text: string): string {
+  strip(text: string, references?: ReadonlyMap<string, string>): string {
     let clean = text;
     for (let i = this.current.length - 1; i >= 0; i--) {
       const range = this.current[i]!;
-      clean = clean.slice(0, range.start) + clean.slice(range.end);
+      const replacement = range.kind === "text-file" ? references?.get(range.id) ?? "" : "";
+      clean = clean.slice(0, range.start) + replacement + clean.slice(range.end);
     }
     return clean;
   }

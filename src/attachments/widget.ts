@@ -3,6 +3,7 @@ import { isKeyRelease, matchesKey, stripTerminalSequences, truncateToWidth, visi
 import type { AttachmentStore, DraftAttachment } from "./store.ts";
 import { AttachmentPreview } from "./preview.ts";
 import { probeAttachmentTerminal, type AttachmentTerminalSettings, type AttachmentTerminalState } from "./terminal.ts";
+import { formatPasteByteSize } from "./text-paste.ts";
 
 export interface AttachmentGraphicsConfiguration {
   enabled: boolean;
@@ -179,13 +180,22 @@ export class AttachmentGraphics {
       const borderToken = (item: DraftAttachment): ThemeColor => item.id === selectedId && item.status !== "reserved" ? "borderAccent" : "border";
       const state = (item: DraftAttachment) => item.status === "preparing" ? "准备中"
         : item.status === "failed" ? "准备失败" : item.status === "reserved" ? "等待提交确认" : "";
+      const fileFooter = (item: DraftAttachment): string => {
+        if (item.status === "preparing") return "Preparing…";
+        if (item.status === "failed") return `Failed · ${item.error?.message ?? "粘贴文件写入失败。"}`;
+        return [item.lines === undefined ? "" : `${item.lines} lines`, item.bytes === undefined ? "" : formatPasteByteSize(item.bytes)]
+          .filter(Boolean).join(" · ");
+      };
+      const fileDetail = (item: DraftAttachment): string => [`#${item.ordinal} · File`, fileFooter(item)].filter(Boolean).join(" · ");
       const appendText = () => {
         const count = Math.min(items.length, limit - (items.length > limit ? 1 : 0));
         for (let index = 0; index < count; index++) {
           const item = items[index]!;
           visibleIds.push(item.id);
-          const detail = [`${item.kind === "video-contact-sheet" ? "▷" : "▧"} #${item.ordinal}`,
-            item.width && item.height ? `${item.width}×${item.height}` : "", state(item), item.error?.message].filter(Boolean).join(" · ");
+          const detail = item.kind === "text-file"
+            ? fileDetail(item)
+            : [`${item.kind === "video-contact-sheet" ? "▷" : "▧"} #${item.ordinal}`,
+              item.width && item.height ? `${item.width}×${item.height}` : "", state(item), item.error?.message].filter(Boolean).join(" · ");
           lines.push(color(item.id === selectedId && item.status !== "reserved" ? "accent" : item.status === "failed" ? "error" : "muted", text(detail)));
         }
         if (count < items.length) lines.push(text(`+${items.length - count} 个附件`));
@@ -207,15 +217,32 @@ export class AttachmentGraphics {
         for (let offset = 0; offset < items.length; offset += columns) {
           const group = items.slice(offset, offset + columns);
           visibleIds.push(...group.map(item => item.id));
-          lines.push(group.map(item => rule(item, `${item.kind === "video-contact-sheet" ? "▷" : "▧"} #${item.ordinal}`, true)).join(" "));
-          const pictures = group.map(item => this.flushing
-            ? this.preview.render(item.id, imageWidth, pictureRows)
-            : this.preview.renderStatic(item.id, imageWidth, pictureRows));
+          lines.push(group.map(item => rule(item,
+            item.kind === "text-file" ? `#${item.ordinal} · File` : `${item.kind === "video-contact-sheet" ? "▷" : "▧"} #${item.ordinal}`,
+            true)).join(" "));
+          const pictures = group.map(item => {
+            if (item.kind !== "text-file") {
+              return this.flushing
+                ? this.preview.render(item.id, imageWidth, pictureRows)
+                : this.preview.renderStatic(item.id, imageWidth, pictureRows);
+            }
+            const body = [item.name, ...(item.previewLines ?? []).slice(0, 3)];
+            const rows: string[] = [];
+            for (let row = 0; row < pictureRows; row++) {
+              const value = text(body[row] ?? "", imageWidth);
+              rows.push(value + " ".repeat(Math.max(0, imageWidth - visibleWidth(value))));
+            }
+            return rows;
+          });
           const height = Math.min(pictureRows, Math.max(1, ...pictures.map(picture => picture.length)));
           for (let row = 0; row < height; row++) {
             lines.push(group.map((item, index) => {
               const edge = color(borderToken(item), "│");
               const line = pictures[index]?.[row];
+              if (item.kind === "text-file") {
+                const value = text(line ?? "", imageWidth);
+                return edge + value + " ".repeat(Math.max(0, imageWidth - visibleWidth(value))) + edge;
+              }
               if (line !== undefined) {
                 // 图形只按公开PNG几何占用cell，绝不对DCS或placeholder调用visibleWidth。
                 const used = this.preview.renderedColumns(item.id, imageWidth, pictureRows);
@@ -227,7 +254,9 @@ export class AttachmentGraphics {
               return edge + " ".repeat(Math.floor(padding / 2)) + color(item.status === "failed" ? "error" : "muted", message) + " ".repeat(Math.ceil(padding / 2)) + edge;
             }).join(" "));
           }
-          lines.push(group.map(item => rule(item, [item.width && item.height ? `${item.width}×${item.height}` : "", state(item)].filter(Boolean).join(" · "), false)).join(" "));
+          lines.push(group.map(item => rule(item, item.kind === "text-file"
+            ? fileFooter(item)
+            : [item.width && item.height ? `${item.width}×${item.height}` : "", state(item)].filter(Boolean).join(" · "), false)).join(" "));
         }
       }
     }

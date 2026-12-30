@@ -496,3 +496,40 @@ describe("AttachmentGraphics", () => {
     expect(mocks.probe).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("AttachmentGraphics text-file cards", () => {
+  it("无图形或窄屏降级为 #N · File · 行数 · 大小；preparing/failed 使用固定状态文案", async () => {
+    const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "x", width: 2, height: 2 }) });
+    const graphics = new widgetModule.AttachmentGraphics(store, {} as ExtensionContext, () => ({ showImages: true, images: "auto" }), configuration, vi.fn());
+    const begun = store.beginTextFile({ title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: ["a", "b"] });
+    expect(graphics.render(100).join("\n")).toContain("#1 · File · Preparing…");
+    store.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/11111111-1111-4111-8111-111111111111.md",
+      sha256: "a".repeat(64), reference: "ref", title: "Pasted 2 lines", lines: 2, bytes: 3, previewLines: ["a", "b"],
+    });
+    expect(graphics.render(100).join("\n")).toContain("#1 · File · 2 lines · 3 B");
+    store.snapshotReady();
+    expect(graphics.render(29).join("\n")).toContain("#1 · File · 2 lines · 3 B");
+  });
+
+  it("图形卡片显示 #N · File、paste-N.md 别名与最多三行预览，不调用 Kitty 预览", async () => {
+    const { graphics, component, store, preview } = await fixture(1);
+    const begun = store.beginTextFile({ title: "Pasted 5 lines", lines: 5, bytes: 10, previewLines: ["P1: continue", "P2: detach", "…"] });
+    store.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/" + begun.id + ".md",
+      sha256: "a".repeat(64), reference: "ref", title: "Pasted 5 lines", lines: 5, bytes: 10,
+      previewLines: ["P1: continue", "P2: detach", "…"],
+    });
+    await graphics.refresh(); graphics.flush();
+    const rendered = component.render(100);
+    const textOutput = stripTerminalSequences(rendered.join("\n"));
+    expect(textOutput).toContain("▧ #1");
+    expect(textOutput).toContain("#2 · File");
+    expect(textOutput).toContain("paste-2.md");
+    expect(textOutput).toContain("P1: continue");
+    expect(textOutput).toContain("5 lines · 10 B");
+    expect(preview.render).toHaveBeenCalledTimes(1);
+    expect(preview.renderStatic).toHaveBeenCalledTimes(1);
+    await graphics.close(false);
+  });
+});

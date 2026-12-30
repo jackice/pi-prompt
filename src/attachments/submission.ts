@@ -3,7 +3,9 @@ import { open } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { decideAttachmentGate, type AttachmentGateDecision, type AttachmentGateMode } from "./gate.ts";
 import { buildMediaAttachmentEntry } from "./source-record.ts";
-import { writeAttachmentEvidence } from "./source-writer.ts";
+import { writeAttachmentEvidence, writePasteAttachmentEvidence } from "./source-writer.ts";
+import { buildPasteAttachmentEntry } from "./paste-record.ts";
+import { parsePasteReference, verifyPasteFile } from "./paste-file.ts";
 import { AttachmentStore, type AttachmentSnapshot, type DraftAttachment } from "./store.ts";
 
 type Image = InputEvent["images"] extends (infer T)[] | undefined ? T : never;
@@ -133,7 +135,7 @@ export class AttachmentSubmission {
     });
   }
 
-  input(event: InputEvent, ctx: ExtensionContext): InputEventResult | void {
+  input(event: InputEvent, ctx: ExtensionContext): InputEventResult | void | Promise<InputEventResult | void> {
     if (this.#disposed) return;
     if (event.source !== "interactive") {
       this.#observeInput(event, ctx);
@@ -153,6 +155,41 @@ export class AttachmentSubmission {
     const snapshot = this.store.snapshotReady();
     if (!snapshot) return;
     const images = [...(event.images ?? []), ...snapshot.images];
+    if ((snapshot.fileIds?.length ?? 0) > 0) return this.#inputWithFiles(snapshot, event, ctx, images);
+    this.#reserve(snapshot, event.text, images, ctx);
+    return { action: "transform", text: event.text, images };
+  }
+
+  async #inputWithFiles(
+    snapshot: AttachmentSnapshot,
+    event: InputEvent,
+    ctx: ExtensionContext,
+    images: Image[],
+  ): Promise<InputEventResult | void> {
+    const files = snapshot.files ?? [];
+    let ok = files.length === (snapshot.fileIds?.length ?? 0);
+    for (const file of files) {
+      if (!ok) break;
+      const parsed = parsePasteReference(file.reference);
+      if (!parsed || parsed.id !== file.id || parsed.path !== file.path || !event.text.includes(file.reference)) {
+        ok = false;
+        break;
+      }
+      ok = await verifyPasteFile(file);
+    }
+    if (!ok) {
+      if (!this.#disposed) {
+        this.store.settle(snapshot, "not-delivered");
+        this.#notify(ctx, "粘贴文件缺失或已变化，本次提交已阻止；请恢复文件或移除引用后重试。");
+        if (typeof ctx.ui.setEditorText === "function") ctx.ui.setEditorText(event.text);
+        this.onChange();
+      }
+      return { action: "handled" };
+    }
+    if (this.#disposed) {
+      this.store.settle(snapshot, "not-delivered");
+      return { action: "handled" };
+    }
     this.#reserve(snapshot, event.text, images, ctx);
     return { action: "transform", text: event.text, images };
   }
@@ -166,20 +203,34 @@ export class AttachmentSubmission {
     if (!attempt || this.#disposed || attempt.evidenceState !== undefined) return;
     const candidate = this.#candidate(attempt, ctx);
     if (!candidate || !record(candidate.message)) return;
-    const entry = buildMediaAttachmentEntry({
+    const mediaEntry = buildMediaAttachmentEntry({
       userEntryId: candidate.id,
       snapshot: attempt.snapshot,
       drafts: attempt.drafts,
       finalContent: candidate.message.content,
     });
-    if (!entry) {
+    const pasteEntry = buildPasteAttachmentEntry({
+      userEntryId: candidate.id,
+      snapshot: attempt.snapshot,
+      drafts: attempt.drafts,
+      finalContent: candidate.message.content,
+    });
+    if (!mediaEntry && !pasteEntry) {
       attempt.evidenceState = "skipped";
       return;
     }
-    const result = writeAttachmentEvidence(this.pi, ctx.sessionManager, entry, attempt.session);
-    if (!result.ok) {
+    let failure: string | undefined;
+    if (mediaEntry) {
+      const result = writeAttachmentEvidence(this.pi, ctx.sessionManager, mediaEntry, attempt.session);
+      if (!result.ok) failure = result.reason;
+    }
+    if (pasteEntry && failure === undefined) {
+      const result = writePasteAttachmentEvidence(this.pi, ctx.sessionManager, pasteEntry, attempt.session);
+      if (!result.ok) failure = result.reason;
+    }
+    if (failure !== undefined) {
       attempt.evidenceState = "failed";
-      this.#notify(ctx, `附件来源记录写入失败（${result.reason}）；消息已提交，不会重发。`);
+      this.#notify(ctx, `附件来源记录写入失败（${failure}）；消息已提交，不会重发。`);
       return;
     }
     attempt.evidenceState = "written";

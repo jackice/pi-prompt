@@ -1,6 +1,13 @@
 import { isMediaAttachmentEntry, type MediaAttachmentEntryV1 } from "./source-record.ts";
+import {
+  PASTE_CUSTOM_TYPE,
+  isPasteAttachmentEntry,
+  type PasteAttachmentEntryV1,
+} from "./paste-record.ts";
 
 export const ATTACHMENT_CUSTOM_TYPE = "pi-prompt.attachments";
+
+export { PASTE_CUSTOM_TYPE };
 
 export interface EvidenceBranchEntry {
   type: string;
@@ -58,19 +65,21 @@ function customEntryDescendsFrom(
  * 写入附件证据 custom entry。写入前后均核对 session 与用户消息祖先；任何失败只返回诊断，
  * 不抛出、不重试、不涉及用户消息重发。
  */
-export function writeAttachmentEvidence(
+function writeEvidenceEntry<T extends { readonly userEntryId: string }>(
   pi: EvidencePi,
   session: EvidenceSession,
-  entry: MediaAttachmentEntryV1,
+  entry: T,
   expectedSessionId: string,
+  customType: string,
+  validate: (value: unknown) => value is T,
 ): EvidenceWriteResult {
-  if (!isMediaAttachmentEntry(entry)) return { ok: false, reason: "invalid_entry" };
+  if (!validate(entry)) return { ok: false, reason: "invalid_entry" };
   if (session.getSessionId() !== expectedSessionId) return { ok: false, reason: "session_changed" };
   const before = session.getBranch();
   if (!userEntryOnBranch(before, entry.userEntryId)) return { ok: false, reason: "user_not_on_branch" };
   const beforeIds = new Set(before.map((item) => item.id));
   try {
-    pi.appendEntry(ATTACHMENT_CUSTOM_TYPE, entry);
+    pi.appendEntry(customType, entry);
   } catch {
     return { ok: false, reason: "append_failed" };
   }
@@ -81,14 +90,32 @@ export function writeAttachmentEvidence(
     (item) =>
       !beforeIds.has(item.id) &&
       item.type === "custom" &&
-      item.customType === ATTACHMENT_CUSTOM_TYPE &&
+      item.customType === customType &&
       isPlainRecord(item.data) &&
       item.data.userEntryId === entry.userEntryId,
   );
   const matches = added.some((item) => {
-    if (!isMediaAttachmentEntry(item.data)) return false;
+    if (!validate(item.data)) return false;
     if (JSON.stringify(item.data) !== JSON.stringify(entry)) return false;
     return customEntryDescendsFrom(after, item.id, entry.userEntryId);
   });
   return matches ? { ok: true } : { ok: false, reason: "postcheck_failed" };
+}
+
+export function writeAttachmentEvidence(
+  pi: EvidencePi,
+  session: EvidenceSession,
+  entry: MediaAttachmentEntryV1,
+  expectedSessionId: string,
+): EvidenceWriteResult {
+  return writeEvidenceEntry(pi, session, entry, expectedSessionId, ATTACHMENT_CUSTOM_TYPE, isMediaAttachmentEntry);
+}
+
+export function writePasteAttachmentEvidence(
+  pi: EvidencePi,
+  session: EvidenceSession,
+  entry: PasteAttachmentEntryV1,
+  expectedSessionId: string,
+): EvidenceWriteResult {
+  return writeEvidenceEntry(pi, session, entry, expectedSessionId, PASTE_CUSTOM_TYPE, isPasteAttachmentEntry);
 }

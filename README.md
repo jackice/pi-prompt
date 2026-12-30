@@ -49,6 +49,7 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
   "sessionTitle": { "autoName": true },
   "conversationTimer": { "enabled": true },
   "composerPredictions": { "enabled": false },
+  "paste": { "enabled": true, "menuThresholdLines": 50, "menuThresholdBytes": 8192 },
   "footerMode": "native",
   "segments": {
     "left": ["brand", "model"],
@@ -69,12 +70,24 @@ The default config path is `${PI_CODING_AGENT_DIR:-~/.pi/agent}/pi-prompt.json`.
 }
 ```
 
-- `shape`: `band` and `borderless` use the same stacked layout with different input prefixes. `native` leaves the Pi editor unchanged; `footerMode` is independent.
+ - `shape`: `band` and `borderless` use the same stacked layout with different input prefixes. `native` leaves the Pi editor unchanged; `footerMode` is independent.
+- `paste`: long plain-text pastes reaching 50 normalized lines or 8192 UTF-8 bytes open a four-mode menu; invalid values fall back independently to these defaults with a warning. `shape=native` and non-TUI modes keep native paste behavior.
 - `conversationTimer.enabled`: defaults to `true` for the `band` and `borderless` editors. Set it to `false` and reload Pi to hide it. It is separate from the optional `elapsed` status segment, which reflects response timing.
 - `footerMode`: `native` keeps Pi's built-in footer and all its fields; `none` removes it. Set `none` to keep the input as the last row when no completion menu or other extension widget is open. After changing this setting, use `/reload` in Pi 1.7.0 or restart Pi.
 - `segments.left` and `segments.right` select the main status band's fields. With `footerMode: "none"`, `metaSegments` merges fields into that band, and `detailSegments` puts fields on a separate line above the input. The detail line is omitted when none of its fields can be displayed. A field appears once: explicitly placed main-band fields take priority, then detail fields, then metadata.
 - With `icons=ascii`, the prefix and brand must be ASCII; separators and the gauge use ASCII glyphs.
 - The Git provider starts only when a `git` segment is in use or `git.enabled` is `true`.
+
+ ### Long text paste (0.8.0)
+
+When a plain-text paste reaches `paste.menuThresholdLines` (default 50) or `paste.menuThresholdBytes` (default 8192), the band/borderless editor opens a single-frame menu: **Attach as a wrapped block**, **Attach as local file**, **Paste inline**, or **Insert as editable text**. Default is wrapped; Esc always falls back to inline. Enter only confirms the menu, and new pastes during an open menu enter a bounded 4-frame / 8 MiB FIFO. Media paths keep the existing media attachment path; `shape=native`, RPC, print, and JSON modes do not open the menu.
+
+- Wrapped uses random non-XML boundary lines and does not entity-escape the original text. Inline and Editable keep the original text; Wrapped/Inline use Pi's native collapsed paste, Editable inserts the full text and Undo restores the previous draft.
+- Local file writes the original UTF-8 text to `<agentDir>/attachments/pastes/<sha256(sessionId)>/<uuid>.md` with 0700/0600 permissions, 8 MiB per file and 32 files per draft. It creates one stable marker plus a unique reference; text files never enter `Image[]`, the vision gate, or Kitty image preview.
+- Submitted file references are verified before submission and recorded in a `pi-prompt.pastes` version 1 custom entry only after the persisted user message contains the exact reference. Failures are diagnosed without resending. Existing image/video protocol is unchanged.
+- Retention: submitted files are immutable and retained until explicit user cleanup; drafts and crash leftovers are not auto-deleted. Disabling the menu (`paste.enabled=false`) restores the previous input path.
+
+See [paste UI contract](docs/paste-ui-contract.md).
 
 ### Image attachments and optional video contact sheets (0.6.0)
 

@@ -134,8 +134,9 @@ function finalImages(content: unknown): Array<{ mimeType: MediaMimeType; imageSh
 export function buildMediaAttachmentEntry(input: BuildMediaAttachmentInput): MediaAttachmentEntryV1 | undefined {
   const { userEntryId, snapshot, drafts, finalContent } = input;
   if (!SAFE_USER_ENTRY_ID.test(userEntryId)) return undefined;
-  if (snapshot.attachmentIds.length === 0 || snapshot.attachmentIds.length > MAX_ATTACHMENTS) return undefined;
-  if (snapshot.attachmentIds.length !== snapshot.images.length) return undefined;
+  const mediaIds = snapshot.mediaIds ?? snapshot.attachmentIds;
+  if (mediaIds.length === 0 || mediaIds.length > MAX_ATTACHMENTS) return undefined;
+  if (mediaIds.length !== snapshot.images.length) return undefined;
   const confirmedImages = finalImages(finalContent);
   if (!confirmedImages || confirmedImages.length < snapshot.images.length) return undefined;
   const suffixStart = confirmedImages.length - snapshot.images.length;
@@ -145,7 +146,7 @@ export function buildMediaAttachmentEntry(input: BuildMediaAttachmentInput): Med
 
   for (let index = 0; index < snapshot.images.length; index += 1) {
     const image = snapshot.images[index];
-    const id = snapshot.attachmentIds[index];
+    const id = mediaIds[index];
     if (!image || !id || seen.has(id)) return undefined;
     seen.add(id);
     const draft = draftById.get(id);

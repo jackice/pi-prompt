@@ -7,9 +7,11 @@ import { displayWidth } from "@jackice/pi-ui";
 import { matchPredictionDraft } from "../prediction/draft.ts";
 import { MediaPasteParser, parseMediaPaths } from "../attachments/paste.ts";
 import type { AttachmentGateDecision, AttachmentGateMode } from "../attachments/gate.ts";
+import { makeTextPasteRequest, wrappedPasteText } from "../attachments/text-paste.ts";
 
 import { alignHeading, choosePrefix, composeFrame, type FrameResult } from "./frame.ts";
 import { AttachmentMarkers, type AttachmentRange } from "./attachment-markers.ts";
+import type { PasteMenuPort, PasteMode } from "./paste-menu.ts";
 
 export interface BandEditorSource {
   renderTitle(columns: number): string;
@@ -19,8 +21,15 @@ export interface BandEditorSource {
   prediction?: { candidate(): string | null; isCurrent(): boolean };
   importMedia?: (paths: readonly string[]) => boolean;
   attachmentDraft?: {
-    list(): readonly { id: string; ordinal: number; status: string }[];
+    list(): readonly {
+      id: string;
+      ordinal: number;
+      status: string;
+      kind?: string;
+      reference?: string;
+    }[];
     remove(id: string): boolean;
+    restore?(id: string): boolean;
   };
   submitAttachments?: () => boolean;
   attachmentWarning?: (message: string) => void;
@@ -29,6 +38,8 @@ export interface BandEditorSource {
     hasText: boolean;
     hasMarkers: boolean;
   }) => AttachmentGateDecision;
+  pasteMenu?: PasteMenuPort;
+  pasteToEditor?: (text: string) => void;
 }
 
 interface CaptureState {
@@ -44,6 +55,10 @@ let tokenCounter = 0;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const emptyCursor = CURSOR_MARKER + renderFakeCursor(" ");
 const attachmentMappingWarning = "附件标记位置无法安全映射，请先移除附件后重试；草稿未发送。";
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+const PASTE_MAX_PAYLOAD = 8 * 1024 * 1024;
+const PASTE_FLUSH_MS = 1500;
 
 class AttachmentMappingError extends Error {}
 
@@ -62,8 +77,11 @@ export class BandEditor extends CustomEditor {
   private predictionPaste = false;
   private predictionPasteTail = "";
   private insertingPrediction = false;
-  private readonly mediaPaste = new MediaPasteParser();
+  private readonly mediaPaste: MediaPasteParser;
   private mediaPasteTimer: NodeJS.Timeout | undefined;
+  private menuPasteTimer: NodeJS.Timeout | undefined;
+  private menuPasteCollecting = false;
+  private bypassPasteMenu = 0;
   private clipboardImportUntil = 0;
   private readonly markers = new AttachmentMarkers();
   private readonly observedAttachments = new Set<string>();
@@ -79,6 +97,9 @@ export class BandEditor extends CustomEditor {
     super(tui, theme, keybindings, { embedWorkingStatus: true });
     this.source = source;
     this.nativeKeys = keybindings;
+    this.mediaPaste = new MediaPasteParser(source.pasteMenu === undefined
+      ? {}
+      : { textPaste: true, maxPayloadLength: PASTE_MAX_PAYLOAD, maxPayloadBytes: PASTE_MAX_PAYLOAD });
   }
 
   getFrame(): FrameResult | undefined {
@@ -116,21 +137,35 @@ export class BandEditor extends CustomEditor {
       this.moveOutsideMarker();
       const before = this.getText();
       const start = this.cursorOffset();
+      const textFile = item.kind === "text-file";
+      const token = textFile && this.source.ascii() ? `[file #${item.ordinal}]` : `▧ #${item.ordinal}`;
       this.markers.remember(before);
       this.editingAttachments = true;
-      try { super.insertTextAtCursor(`▧ #${item.ordinal}`); }
+      try { super.insertTextAtCursor(token); }
       finally { this.editingAttachments = false; }
       this.observeAttachmentEdit(before, start);
-      this.markers.add(item.id, item.ordinal, start);
+      this.markers.add(item.id, item.ordinal, start, textFile ? "text-file" : "media", token);
       this.markers.remember(this.getText());
     }
+  }
+
+  private attachmentReferences(): ReadonlyMap<string, string> {
+    const references = new Map<string, string>();
+    for (const item of this.source.attachmentDraft?.list() ?? []) {
+      if (item.kind === "text-file" && item.reference) references.set(item.id, item.reference);
+    }
+    return references;
   }
 
   attachmentText(): string {
     const raw = this.getText();
     let clean = super.getExpandedText();
+    const references = this.attachmentReferences();
     const ranges = this.expandedAttachmentRanges(raw);
-    for (const range of ranges.reverse()) clean = clean.slice(0, range.start) + clean.slice(range.end);
+    for (const range of ranges.reverse()) {
+      const replacement = range.kind === "text-file" ? references.get(range.id) ?? "" : "";
+      clean = clean.slice(0, range.start) + replacement + clean.slice(range.end);
+    }
     return clean;
   }
 
@@ -188,7 +223,7 @@ export class BandEditor extends CustomEditor {
     if (range) this.moveAttachmentCursor(range.end);
   }
 
-  private deleteAttachmentRange(range: { start: number; end: number; id?: string }, undoCleanup = false): void {
+  private deleteAttachmentRange(range: { start: number; end: number; id?: string; kind?: AttachmentRange["kind"] }, undoCleanup = false): void {
     const cursor = this.cursorOffset();
     this.editingAttachments = true;
     try {
@@ -197,7 +232,9 @@ export class BandEditor extends CustomEditor {
       while (remaining > 0) {
         const before = this.getText();
         const end = this.cursorOffset();
-        const extra = range.id ? { id: range.id, start: range.start, end } : undefined;
+        const extra = range.id
+          ? { id: range.id, start: range.start, end, ...(range.kind ? { kind: range.kind } : {}) }
+          : undefined;
         this.markers.remember(before, extra);
         if (undoCleanup) {
           this.cleanupUndoDigests.push(createHash("sha256").update(before).digest("hex"));
@@ -224,19 +261,30 @@ export class BandEditor extends CustomEditor {
   }
 
   private restoreAttachmentProvenance(): void {
-    const history = this.markers.historical(this.getText());
+    const text = this.getText();
+    const history = this.markers.historical(text);
     const old = [...this.markers.ranges];
     const currentIds = new Set(old.map(range => range.id));
     const valid = history?.filter(range => currentIds.has(range.id)) ?? [];
-    this.markers.restore(valid);
+    const restored: AttachmentRange[] = [];
     this.editingAttachments = true;
     try {
+      for (const range of history ?? []) {
+        if (currentIds.has(range.id) || range.kind !== "text-file" || range.end > text.length) continue;
+        if (this.source.attachmentDraft?.restore?.(range.id)) {
+          restored.push({ ...range });
+          this.observedAttachments.add(range.id);
+        }
+      }
+      this.markers.restore([...valid, ...restored]);
       for (const range of old) {
         if (!valid.some(previous => previous.id === range.id)) this.source.attachmentDraft?.remove(range.id);
       }
-    } finally { this.editingAttachments = false; }
+    } finally {
+      this.editingAttachments = false;
+    }
     for (const range of [...(history ?? [])].reverse()) {
-      if (!currentIds.has(range.id)) this.deleteAttachmentRange(range, true);
+      if (!currentIds.has(range.id) && range.kind !== "text-file") this.deleteAttachmentRange(range, true);
     }
   }
 
@@ -287,6 +335,18 @@ export class BandEditor extends CustomEditor {
   /** 宿主清空正文前由公开 onTerminalInput 调用；只在可证明拒绝时消费，允许输入交还宿主。 */
   preflightTerminalInput(data: string): { consume: true } | undefined {
     if (isKeyRelease(data)) return undefined;
+    const menu = this.source.pasteMenu;
+    if (menu?.active()) {
+      if (this.menuPasteCollecting || data.includes(PASTE_START) || PASTE_START.startsWith(data)) {
+        return this.handleMenuTerminalInput(data, menu);
+      }
+      const overlayFocused = typeof this.tui.hasOverlay === "function" && this.tui.hasOverlay();
+      if (!overlayFocused && !/[\x00-\x1f\x7f]/.test(data) && !data.includes("\x1b")) {
+        if (!menu.enqueueInput(data)) this.handleObservedInput(data);
+        return { consume: true };
+      }
+      return undefined;
+    }
     if (!this.source.attachmentDraft || !this.source.attachmentGate) return undefined;
     if (this.focused === false) return undefined;
     if (this.onExtensionShortcut?.(data)) return { consume: true };
@@ -328,17 +388,51 @@ export class BandEditor extends CustomEditor {
 
   override handleInput(data: string): void {
     this.clipboardImportUntil = 0;
-    if (!this.source.importMedia || this.getText().trimStart().startsWith("!")) {
+    if (this.bypassPasteMenu > 0) {
+      this.handleObservedInput(data);
+      return;
+    }
+    if ((!this.source.importMedia && !this.source.pasteMenu) || this.getText().trimStart().startsWith("!")) {
       this.handleNativeInput(data);
       return;
     }
-    if (!this.mediaPaste.pending && !data.includes("\x1b[200~")) {
+    if (this.source.pasteMenu?.active() && !this.mediaPaste.pending && !data.includes(PASTE_START) &&
+        !/[\x00-\x1f\x7f]/.test(data) && !data.includes("\x1b")) {
+      if (!this.source.pasteMenu.enqueueInput(data)) this.handleObservedInput(data);
+      return;
+    }
+    if (!this.mediaPaste.pending && !data.includes(PASTE_START)) {
       this.handleObservedInput(data);
       return;
     }
     clearTimeout(this.mediaPasteTimer);
+    const menu = this.source.pasteMenu;
     for (const event of this.mediaPaste.feed(data)) {
-      if (event.type === "media" && this.source.importMedia(event.paths)) {
+      if (event.type === "text-paste" && menu) {
+        const request = makeTextPasteRequest(event.text, event.raw);
+        if (menu.active()) {
+          if (menu.enqueue(request)) continue;
+          this.handleObservedInput(event.raw);
+          continue;
+        }
+        if (menu.open(request)) continue;
+        this.handleObservedInput(event.raw);
+        continue;
+      }
+      if (menu?.active()) {
+        if (event.type === "input") {
+          if (menu.enqueueInput(event.data)) continue;
+          this.handleObservedInput(event.data);
+          continue;
+        }
+        if (event.type === "media") {
+          if (menu.enqueueMedia(event.paths, event.raw)) continue;
+          if (this.source.importMedia?.(event.paths)) this.syncAttachments();
+          else this.handleObservedInput(event.raw);
+          continue;
+        }
+      }
+      if (event.type === "media" && this.source.importMedia?.(event.paths)) {
         this.syncAttachments();
         continue;
       }
@@ -350,15 +444,119 @@ export class BandEditor extends CustomEditor {
           this.handleNativeInput(event.type === "input" ? event.data : event.raw);
         }
         this.tui.requestRender();
-      }, 1500);
+      }, PASTE_FLUSH_MS);
       this.mediaPasteTimer.unref();
     }
   }
 
   cancelMediaInput(): void {
     clearTimeout(this.mediaPasteTimer);
+    clearTimeout(this.menuPasteTimer);
+    this.menuPasteCollecting = false;
     this.mediaPaste.flush();
     this.clipboardImportUntil = 0;
+  }
+
+  /** 菜单选择后的文本应用；Wrapped/Inline 经公开 pasteToEditor 重入，Editable 一次插入。 */
+  applyPasteMode(mode: PasteMode, text: string): void {
+    if (mode === "editable") {
+      this.insertTextAtCursor(text);
+      return;
+    }
+    const value = mode === "wrapped" ? wrappedPasteText(text) : text;
+    const host = this.source.pasteToEditor;
+    this.bypassPasteMenu++;
+    try {
+      if (host) host(value);
+      else this.handleObservedInput(PASTE_START + value + PASTE_END);
+    } finally {
+      this.bypassPasteMenu--;
+    }
+  }
+
+  /** 菜单排队帧中的普通输入按原顺序交还原生编辑器。 */
+  replayInput(data: string): void {
+    this.bypassPasteMenu++;
+    try {
+      this.handleObservedInput(data);
+    } finally {
+      this.bypassPasteMenu--;
+    }
+  }
+
+  replayMedia(paths: readonly string[], raw: string): void {
+    if (this.source.importMedia?.(paths)) {
+      this.syncAttachments();
+      return;
+    }
+    this.replayInput(raw);
+  }
+
+  private handleMenuTerminalInput(
+    data: string,
+    menu: PasteMenuPort,
+  ): { consume: true } {
+    clearTimeout(this.menuPasteTimer);
+    for (const event of this.mediaPaste.feed(data)) {
+      if (!menu.active()) {
+        if (event.type === "media") {
+          if (this.source.importMedia?.(event.paths)) this.syncAttachments();
+          else this.handleObservedInput(event.raw);
+        } else {
+          this.handleObservedInput(event.type === "input" ? event.data : event.raw);
+        }
+        continue;
+      }
+      if (event.type === "text-paste") {
+        const request = makeTextPasteRequest(event.text, event.raw);
+        if (!menu.enqueue(request)) this.handleObservedInput(event.raw);
+      } else if (event.type === "media") {
+        if (!menu.enqueueMedia(event.paths, event.raw)) {
+          if (this.source.importMedia?.(event.paths)) this.syncAttachments();
+          else this.handleObservedInput(event.raw);
+        }
+      } else if (!menu.enqueueInput(event.data)) {
+        this.handleObservedInput(event.data);
+      }
+    }
+    if (!menu.active()) {
+      for (const event of this.mediaPaste.flush()) {
+        if (event.type === "media" && this.source.importMedia?.(event.paths)) this.syncAttachments();
+        else this.handleObservedInput(event.type === "input" ? event.data : event.raw);
+      }
+      this.menuPasteCollecting = false;
+      clearTimeout(this.menuPasteTimer);
+      this.tui.requestRender();
+      return { consume: true };
+    }
+    if (this.mediaPaste.pending) {
+      this.menuPasteCollecting = true;
+      this.menuPasteTimer = setTimeout(() => {
+        this.menuPasteCollecting = false;
+        for (const event of this.mediaPaste.flush()) {
+          if (!menu.active()) {
+            if (event.type === "input") this.handleObservedInput(event.data);
+            else this.handleObservedInput(event.raw);
+            continue;
+          }
+          if (event.type === "input") {
+            if (event.data === "\x1b") menu.escape();
+            else if (!menu.enqueueInput(event.data)) this.handleObservedInput(event.data);
+          } else if (event.type === "text-paste") {
+            const request = makeTextPasteRequest(event.text, event.raw);
+            if (!menu.enqueue(request)) this.handleObservedInput(event.raw);
+          } else if (!menu.enqueueMedia(event.paths, event.raw)) {
+            if (this.source.importMedia?.(event.paths)) this.syncAttachments();
+            else this.handleObservedInput(event.raw);
+          }
+        }
+        this.tui.requestRender();
+      }, 30);
+      this.menuPasteTimer.unref();
+    } else {
+      this.menuPasteCollecting = false;
+    }
+    return { consume: true };
   }
 
   override insertTextAtCursor(text: string): void {
@@ -474,7 +672,7 @@ export class BandEditor extends CustomEditor {
         const probe = new AttachmentMarkers();
         probe.restore(expandedRanges);
         probe.observe(expandedDraft, value, actualCursor, actualCursor);
-        text = probe.strip(value).trim();
+        text = probe.strip(value, this.attachmentReferences()).trim();
       }
       this.markers.clear();
       this.cleanupUndoDigests.length = 0;

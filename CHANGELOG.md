@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 — 2026-12-30
+
+- Add long-text paste handling with configurable 50-line / 8192-byte threshold and a four-mode menu: wrapped block, local file, inline collapsed native paste, and editable full text. Esc always falls back to inline; Enter only confirms the menu.
+- Route text pastes through the existing single MediaPasteParser with a `text-paste` event, scoped `pasteToEditor` bypass guard, session/editor checks, and a bounded 4-frame / 8 MiB FIFO.
+- Add controlled local paste files under agentDir with atomic publish, 0700/0600 permissions, reference serialization, sha256 verification, text-file markers, bounded previews, and non-image submission/evidence handling.
+- Extend attachment snapshots and evidence with `pi-prompt.pastes` version 1 metadata while leaving `pi-prompt.attachments` unchanged; add mixed media/text tests and real Pi PTY coverage.
+- Test suite: 909 unit tests (1 skipped).
+
 ## 0.7.1 — 2026-12-29
 
 - Allow a failed or empty per-frame extraction to fall back to the remaining valid video frames, reporting the actual frame count while still failing when no valid frame remains. Keep cancellation, timeout, source-change, budget, tool-missing, and process-cleanup failures global.
