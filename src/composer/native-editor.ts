@@ -5,7 +5,7 @@ import { CURSOR_MARKER, Editor, getKeybindings, isKeyRelease, isKeyRepeat, match
 import { displayWidth } from "@jackice/pi-ui";
 
 import { matchPredictionDraft } from "../prediction/draft.ts";
-import { MediaPasteParser, parseMediaPaths } from "../attachments/paste.ts";
+import { MediaPasteParser, parseMediaPaths, type MediaPasteEvent } from "../attachments/paste.ts";
 import type { AttachmentGateDecision, AttachmentGateMode } from "../attachments/gate.ts";
 import { makeTextPasteRequest, wrappedPasteText } from "../attachments/text-paste.ts";
 
@@ -61,6 +61,18 @@ const PASTE_END = "\x1b[201~";
 const PASTE_MAX_PAYLOAD = 8 * 1024 * 1024;
 const PASTE_FLUSH_MS = 1500;
 const PASTE_PREFIX_FLUSH_MS = 30;
+const PASTE_TOKEN_SENTINEL = "\u2060";
+const PASTE_TOKEN_PATTERN = /\[paste #(\d+)(?= |\])/g;
+const PASTE_TOKEN_RESTORE = /(\[paste #\d+)\u2060(?=[ \]])/g;
+const ATTACHMENT_MARKER_TOKEN = /^(?:▧ #\d+|\[file #\d+\])$/;
+
+function protectNativePasteTokens(text: string): string {
+  return text.replace(PASTE_TOKEN_PATTERN, (_match, number: string) => `[paste #${number}${PASTE_TOKEN_SENTINEL}`);
+}
+
+function restoreNativePasteTokens(text: string): string {
+  return text.replace(PASTE_TOKEN_RESTORE, "$1");
+}
 
 function endsWithPasteStartPrefix(data: string): boolean {
   for (let length = Math.min(PASTE_START.length - 1, data.length); length > 0; length--) {
@@ -127,7 +139,22 @@ export class BandEditor extends CustomEditor {
     this.markers.remember(this.getText());
     this.markers.clear();
     this.nativePasteLengths.clear();
-    super.setText(text);
+    const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\t/g, "    ");
+    let result = protectNativePasteTokens(normalized);
+    const ranges: SubmissionDraftRange[] = [];
+    const observed: string[] = [];
+    for (const item of this.source.attachmentDraft?.list() ?? []) {
+      if (item.kind !== "text-file" || !item.reference) continue;
+      const position = result.indexOf(item.reference);
+      if (position < 0) continue;
+      const token = this.source.ascii() ? `[file #${item.ordinal}]` : `▧ #${item.ordinal}`;
+      result = result.slice(0, position) + token + result.slice(position + item.reference.length);
+      ranges.push({ id: item.id, start: position, end: position + token.length, kind: "text-file" });
+      observed.push(item.id);
+    }
+    super.setText(result);
+    this.markers.restore(ranges.sort((left, right) => left.start - right.start));
+    for (const id of observed) this.observedAttachments.add(id);
     this.markers.remember(this.getText());
   }
 
@@ -180,7 +207,7 @@ export class BandEditor extends CustomEditor {
       const replacement = range.kind === "text-file" ? references.get(range.id) ?? "" : "";
       clean = clean.slice(0, range.start) + replacement + clean.slice(range.end);
     }
-    return clean;
+    return restoreNativePasteTokens(clean);
   }
 
   override getExpandedText(): string {
@@ -284,20 +311,30 @@ export class BandEditor extends CustomEditor {
     this.markers.remember(this.getText());
   }
 
+  private completeMarkerRange(text: string, range: AttachmentRange): boolean {
+    if (range.start < 0 || range.end > text.length || range.end <= range.start) return false;
+    return ATTACHMENT_MARKER_TOKEN.test(text.slice(range.start, range.end));
+  }
+
   private restoreAttachmentProvenance(): void {
     const text = this.getText();
     const history = this.markers.historical(text);
     const old = [...this.markers.ranges];
     const currentIds = new Set(old.map(range => range.id));
-    const valid = history?.filter(range => currentIds.has(range.id)) ?? [];
+    const valid = history?.filter(range => currentIds.has(range.id) && this.completeMarkerRange(text, range)) ?? [];
     const restored: AttachmentRange[] = [];
+    const missing: AttachmentRange[] = [];
+    const seen = new Set<string>();
     this.editingAttachments = true;
     try {
       for (const range of history ?? []) {
-        if (currentIds.has(range.id) || range.kind !== "text-file" || range.end > text.length) continue;
+        if (currentIds.has(range.id) || seen.has(range.id) || range.kind !== "text-file" || !this.completeMarkerRange(text, range)) continue;
+        seen.add(range.id);
         if (this.source.attachmentDraft?.restore?.(range.id)) {
           restored.push({ ...range });
           this.observedAttachments.add(range.id);
+        } else {
+          missing.push({ ...range });
         }
       }
       this.markers.restore([...valid, ...restored]);
@@ -306,6 +343,9 @@ export class BandEditor extends CustomEditor {
       }
     } finally {
       this.editingAttachments = false;
+    }
+    for (const range of [...missing].sort((left, right) => right.start - left.start)) {
+      this.deleteAttachmentRange(range, true);
     }
     for (const range of [...(history ?? [])].reverse()) {
       if (!currentIds.has(range.id) && range.kind !== "text-file") this.deleteAttachmentRange(range, true);
@@ -365,8 +405,7 @@ export class BandEditor extends CustomEditor {
         return this.handleMenuTerminalInput(data, menu);
       }
       if (menu.visible()) {
-        const overlayFocused = typeof this.tui.hasOverlay === "function" && this.tui.hasOverlay();
-        if (!overlayFocused && !/[\x00-\x1f\x7f]/.test(data) && !data.includes("\x1b")) {
+        if (!/[\x00-\x1f\x7f]/.test(data) && !data.includes("\x1b")) {
           if (!menu.enqueueInput(data)) this.handleObservedInput(data);
           return { consume: true };
         }
@@ -471,17 +510,8 @@ export class BandEditor extends CustomEditor {
         continue;
       }
       if (menu?.active()) {
-        if (event.type === "input") {
-          if (menu.enqueueInput(event.data)) continue;
-          this.handleObservedInput(event.data);
-          continue;
-        }
-        if (event.type === "media") {
-          if (menu.enqueueMedia(event.paths, event.raw)) continue;
-          if (this.source.importMedia?.(event.paths)) this.syncAttachments();
-          else this.handleObservedInput(event.raw);
-          continue;
-        }
+        this.routeMenuEvent(event, menu);
+        continue;
       }
       if (event.type === "media" && this.source.importMedia?.(event.paths)) {
         this.syncAttachments();
@@ -491,13 +521,46 @@ export class BandEditor extends CustomEditor {
     }
     if (this.mediaPaste.pending) {
       this.mediaPasteTimer = setTimeout(() => {
+        const activeMenu = this.source.pasteMenu;
         for (const event of this.mediaPaste.flush()) {
-          this.handleNativeInput(event.type === "input" ? event.data : event.raw);
+          if (activeMenu?.active()) this.routeMenuEvent(event, activeMenu);
+          else this.handleNativeInput(event.type === "input" ? event.data : event.raw);
         }
         this.tui.requestRender();
       }, this.mediaPaste.inPaste ? PASTE_FLUSH_MS : PASTE_PREFIX_FLUSH_MS);
       this.mediaPasteTimer.unref();
     }
+  }
+
+  private routeMenuEvent(event: MediaPasteEvent, menu: PasteMenuPort): void {
+    if (event.type === "text-paste") {
+      const request = makeTextPasteRequest(event.text, event.raw);
+      if (!menu.enqueue(request)) this.handleObservedInput(event.raw);
+      return;
+    }
+    if (event.type === "media") {
+      if (!menu.enqueueMedia(event.paths, event.raw)) {
+        if (this.source.importMedia?.(event.paths)) this.syncAttachments();
+        else this.handleObservedInput(event.raw);
+      }
+      return;
+    }
+    if (event.data === "\x1b") {
+      menu.escape();
+      return;
+    }
+    if (this.isMenuKey(event.data)) return;
+    if (!menu.enqueueInput(event.data)) this.handleObservedInput(event.data);
+  }
+
+  private isMenuKey(data: string): boolean {
+    if (data === "\r" || data === "\n" || data === "\r\n") return true;
+    if (this.nativeKeys.matches(data, "tui.input.submit") ||
+        this.nativeKeys.matches(data, "app.message.followUp")) return true;
+    return this.nativeKeys.matches(data, "tui.select.up") ||
+      this.nativeKeys.matches(data, "tui.select.down") ||
+      this.nativeKeys.matches(data, "tui.select.confirm") ||
+      this.nativeKeys.matches(data, "tui.select.cancel");
   }
 
   cancelMediaInput(): void {
@@ -511,10 +574,11 @@ export class BandEditor extends CustomEditor {
   /** 菜单选择后的文本应用；Wrapped/Inline 经公开 pasteToEditor 重入，Editable 一次插入。 */
   applyPasteMode(mode: PasteMode, text: string): void {
     if (mode === "editable") {
-      this.insertTextAtCursor(text);
+      this.insertTextAtCursor(protectNativePasteTokens(text));
       return;
     }
-    const value = mode === "wrapped" ? this.wrappedInsertion(text) : text;
+    const protectedText = protectNativePasteTokens(text);
+    const value = mode === "wrapped" ? this.wrappedInsertion(protectedText) : protectedText;
     const host = this.source.pasteToEditor;
     this.bypassPasteMenu++;
     try {
@@ -631,17 +695,7 @@ export class BandEditor extends CustomEditor {
         }
         continue;
       }
-      if (event.type === "text-paste") {
-        const request = makeTextPasteRequest(event.text, event.raw);
-        if (!menu.enqueue(request)) this.handleObservedInput(event.raw);
-      } else if (event.type === "media") {
-        if (!menu.enqueueMedia(event.paths, event.raw)) {
-          if (this.source.importMedia?.(event.paths)) this.syncAttachments();
-          else this.handleObservedInput(event.raw);
-        }
-      } else if (!menu.enqueueInput(event.data)) {
-        this.handleObservedInput(event.data);
-      }
+      this.routeMenuEvent(event, menu);
     }
     if (!menu.active()) {
       for (const event of this.mediaPaste.flush()) {
@@ -659,20 +713,15 @@ export class BandEditor extends CustomEditor {
         this.menuPasteCollecting = false;
         for (const event of this.mediaPaste.flush()) {
           if (!menu.active()) {
-            if (event.type === "input") this.handleObservedInput(event.data);
-            else this.handleObservedInput(event.raw);
+            if (event.type === "media") {
+              if (this.source.importMedia?.(event.paths)) this.syncAttachments();
+              else this.handleObservedInput(event.raw);
+            } else {
+              this.handleObservedInput(event.type === "input" ? event.data : event.raw);
+            }
             continue;
           }
-          if (event.type === "input") {
-            if (event.data === "\x1b") menu.escape();
-            else if (!menu.enqueueInput(event.data)) this.handleObservedInput(event.data);
-          } else if (event.type === "text-paste") {
-            const request = makeTextPasteRequest(event.text, event.raw);
-            if (!menu.enqueue(request)) this.handleObservedInput(event.raw);
-          } else if (!menu.enqueueMedia(event.paths, event.raw)) {
-            if (this.source.importMedia?.(event.paths)) this.syncAttachments();
-            else this.handleObservedInput(event.raw);
-          }
+          this.routeMenuEvent(event, menu);
         }
         this.tui.requestRender();
       }, 30);
@@ -775,9 +824,10 @@ export class BandEditor extends CustomEditor {
       this.tui.requestRender();
       return;
     }
-    const submit = !paste && !this.disableSubmit &&
+    const submitKey = !paste && !this.disableSubmit &&
       (keys.matches(data, "tui.input.submit") || this.nativeKeys.matches(data, "app.message.followUp")) &&
-      before[cursor - 1] !== "\\" && this.markers.ranges.length > 0;
+      before[cursor - 1] !== "\\";
+    const submit = submitKey && this.markers.ranges.length > 0;
     if (submit && this.attachmentText().trim().length === 0) {
       if (this.source.submitAttachments?.()) this.setText("");
       this.tui.requestRender();
@@ -787,29 +837,36 @@ export class BandEditor extends CustomEditor {
     const actualCursor = this.cursorOffset();
     const clean = mappingSafe ? this.attachmentText().trim() : undefined;
     const onSubmit = this.onSubmit;
+    const protectedTokens = before.includes(PASTE_TOKEN_SENTINEL) || expandedDraft.includes(PASTE_TOKEN_SENTINEL);
     let submitted = false;
-    this.onSubmit = value => {
-      submitted = true;
-      if (!mappingSafe) throw new AttachmentMappingError(attachmentMappingWarning);
-      let text = value === expandedDraft.trim() ? clean! : value;
-      if (oldRanges.length && value !== clean && value !== expandedDraft.trim()) {
-        const probe = new AttachmentMarkers();
-        probe.restore(expandedRanges);
-        probe.observe(expandedDraft, value, actualCursor, actualCursor);
-        text = probe.strip(value, this.attachmentReferences()).trim();
-      }
-      this.pendingSubmissionDraft = {
-        text: expandedDraft,
-        expandedText: text,
-        ranges: expandedRanges.map(range => ({ ...range })),
-        observedIds: [...this.observedAttachments],
-        cursor: this.expandedDraftCursor(before, actualCursor),
-        baseText: this.getText(),
+    if (submitKey && (submit || protectedTokens)) {
+      this.onSubmit = value => {
+        submitted = true;
+        if (!submit) {
+          onSubmit?.(restoreNativePasteTokens(value));
+          return;
+        }
+        if (!mappingSafe) throw new AttachmentMappingError(attachmentMappingWarning);
+        let text = value === expandedDraft.trim() ? clean! : restoreNativePasteTokens(value);
+        if (oldRanges.length && value !== clean && value !== expandedDraft.trim()) {
+          const probe = new AttachmentMarkers();
+          probe.restore(expandedRanges);
+          probe.observe(expandedDraft, value, actualCursor, actualCursor);
+          text = restoreNativePasteTokens(probe.strip(value, this.attachmentReferences())).trim();
+        }
+        this.pendingSubmissionDraft = {
+          text: expandedDraft,
+          expandedText: text,
+          ranges: expandedRanges.map(range => ({ ...range })),
+          observedIds: [...this.observedAttachments],
+          cursor: this.expandedDraftCursor(before, actualCursor),
+          baseText: this.getText(),
+        };
+        this.markers.clear();
+        this.cleanupUndoDigests.length = 0;
+        onSubmit?.(text);
       };
-      this.markers.clear();
-      this.cleanupUndoDigests.length = 0;
-      onSubmit?.(text);
-    };
+    }
     this.markers.remember(before);
     try {
       this.handlePredictionInput(data);

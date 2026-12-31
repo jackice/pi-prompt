@@ -300,6 +300,10 @@ export class PromptExtension {
           return;
         }
         if (!runtime.attachments) {
+          if (runtime.attachmentSubmission && args.trim() === "discard-unconfirmed") {
+            await runtime.attachmentSubmission.discard(ctx);
+            return;
+          }
           ctx.ui.notify("pi-prompt: 附件管理未启用。", "warning");
           return;
         }

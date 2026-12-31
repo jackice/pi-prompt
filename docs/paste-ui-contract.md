@@ -19,6 +19,8 @@
 - `paste.enabled=false` 完全走既有输入路径；`shape=native` 不安装 BandEditor，不弹菜单；非 TUI 模式不弹菜单。
 - 菜单不改变草稿直到选择确认；Esc 固定回退 Inline，不丢文本；Enter 只确认菜单，不发送消息。
 - 同一编辑器同时仅一个菜单；菜单期间到达的完整帧进入有界 FIFO（最多 4 帧、总计 8 MiB）。超限前关闭当前菜单并以 Inline 结算当前与排队帧，再交还后续输入。切换会话取消旧菜单且不向新会话注入文本。
+- 菜单可见时普通可打印输入进入 FIFO，即使 overlay 已聚焦；Enter、Esc、选择键不进入 FIFO。同块尾随 Enter 不会在菜单确认后自动提交；Esc 取消菜单并回退 Inline。
+- Editor 替换（如 `/prompt-ui preset`）时，宿主转移的展开正文中的 Local file reference 会重新绑定为 marker，不重复写入引用。
 
 ## 菜单
 
@@ -58,7 +60,7 @@
 | Inline | Pi 原生折叠 marker | 完整原文 | 无新增 |
 | Editable | 完整可编辑正文 | 编辑后的正文 | 无新增 |
 
-Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- END ATTACHMENT paste-<uuid> ---`，不对原文做实体转义；UUID 冲突时重新生成。插入时根据展开后的光标前文本与后续输入在块前后补齐换行，保证边界不与周边正文粘连；Inline/Wrapped 通过公开 `ctx.ui.pasteToEditor` 进入原生折叠处理；Editable 通过 `insertTextAtCursor` 一次插入，单次 Undo 恢复原草稿。重入使用作用域 bypass guard，不调用宿主私有 API。
+Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- END ATTACHMENT paste-<uuid> ---`，不对原文做实体转义；UUID 冲突时重新生成。插入时根据展开后的光标前文本与后续输入在块前后补齐换行，保证边界不与周边正文粘连；Inline/Wrapped 通过公开 `ctx.ui.pasteToEditor` 进入原生折叠处理；Editable 通过 `insertTextAtCursor` 一次插入，单次 Undo 恢复原草稿。重入使用作用域 bypass guard，不调用宿主私有 API。粘贴正文中形如 `[paste #N ...]` 的字面文本会被保护，不参与宿主 native paste marker 展开。Pi 公共编辑器 API 会对 Inline/Wrapped/Editable 文本做原生规范化（CRLF→LF、Tab→4 空格及控制字符过滤）；Local file 始终按原始 UTF-8 字节保存，不应用该规范化。
 
 交互模式展示持久化用户消息时，Wrapped 完整边界块折叠为单行 `` `[wrapped paste · N lines · <size>]` ``；这是仅用于展示的 Markdown transformer，不改写持久化消息与模型输入，重新打开会话时保持一致折叠。摘要按边界内正文统一统计，`countPasteLines` 自行处理末尾换行，保留真实空行。
 
@@ -77,8 +79,9 @@ Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- 
 
 - 文件保存原始 UTF-8 文本，不要求 Markdown；不记录正文到诊断日志。
 - 文件卡片：`#N · File`，正文首行展示别名 `paste-N.md`，最多三行有界预览（省略符计入其中一行），footer 展示行数与大小；窄屏降级为 `#N · File · N lines · <size>` 并按宽度从右侧逐段省略；无图形协议时仍显示纯文本卡片，不触发 Kitty 探测或上传；混合附件无图形协议时文本卡片继续显示，媒体以元数据卡片降级。
-- 准备中显示 `Preparing…`；失败回退 Inline。文本文件不进入 `Image[]`、图片数量限制、视觉能力 gate 或 Kitty 图像预览。
-- 删除 marker 解除草稿引用；Undo 可恢复引用，文件不立即删除。已提交文件视为不可变，保留至用户显式清理。
+- 准备中显示 `Preparing…`；失败回退 Inline。文本文件不进入 `Image[]`、图片数量限制、视觉能力 gate 或 Kitty 图像预览。卡片预览先清洗 Tab、C0/C1 控制字符与双向控制字符，原文文件内容不受影响。
+- paste-only 模式（`attachments.enabled=false`、`paste.enabled=true`）仍支持 `/prompt-attach discard-unconfirmed` 以解除待确认提交占用。
+- 删除 marker 解除草稿引用；Undo 可恢复引用，文件不立即删除。删除过程中每一步 Undo 的显示文本与模型展开文本保持一致；不可恢复的失败/归档丢弃项经 Undo 不会重新留下可提交的字面 marker。已提交文件视为不可变，保留至用户显式清理。
 
 ## 提交证据
 

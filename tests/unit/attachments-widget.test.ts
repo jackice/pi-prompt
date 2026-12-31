@@ -121,6 +121,28 @@ describe("AttachmentGraphics", () => {
     store.dispose();
   });
 
+  it("文本卡片预览清洗 Tab 与 C0/C1 控制字符", () => {
+    const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "x", width: 2, height: 2 }) });
+    const graphics = new widgetModule.AttachmentGraphics(store, {} as ExtensionContext, () => ({ showImages: true, images: "auto" }),
+      configuration, vi.fn());
+    let component!: Component;
+    const tui = { terminal: { write: vi.fn() }, renderNow: vi.fn(() => component.render(80)) } as unknown as TUI;
+    component = graphics.factory(tui);
+    const begun = store.beginTextFile({ title: "Pasted 3 lines", lines: 3, bytes: 20, previewLines: ["a\tb", "back\u0008space", "\u009b31mred"] });
+    store.completeTextFile(begun.id, {
+      path: "/tmp/attachments/pastes/" + "a".repeat(64) + `/${begun.id}.md`,
+      sha256: "b".repeat(64), reference: "ref", title: "Pasted 3 lines", lines: 3, bytes: 20,
+      previewLines: ["a\tb", "back\u0008space", "\u009b31mred"],
+    });
+    const output = component.render(80).join("\n");
+    expect(output).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    expect(output).toContain("a    b");
+    expect(output).toContain("backspace");
+    expect(output).not.toContain("31m");
+    void graphics.close(false);
+    store.dispose();
+  });
+
   it("文本卡片 Preparing 使用 warning，Failed 使用 error 语义色", () => {
     const store = new AttachmentStore({ maxCount: 8, prepare: async () => ({ mimeType: "image/png", imageData: "x", width: 2, height: 2 }) });
     const theme = { fg: vi.fn((_token: Parameters<Theme["fg"]>[0], text: string) => text) };

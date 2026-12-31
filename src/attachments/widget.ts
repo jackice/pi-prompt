@@ -175,7 +175,14 @@ export class AttachmentGraphics {
     this.width = columnsAvailable;
     const items = this.store.list();
     const limit = Math.min(10, Math.max(1, Math.floor(this.configuration.maxWidgetRows)));
-    const text = (value: string, cells = columnsAvailable) => truncateToWidth(stripTerminalSequences(value), cells);
+    const text = (value: string, cells = columnsAvailable) => truncateToWidth(
+      stripTerminalSequences(value
+        .replace(/\u009b[0-?]*[ -/]*[@-~]/g, "")
+        .replace(/\u009d[\s\S]*?(?:\u009c|$)/g, "")
+        .replace(/\t/g, "    "))
+        .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g, ""),
+      cells,
+    );
     const lines: string[] = [];
     const visibleIds: string[] = [];
     if (items.length > 0) {

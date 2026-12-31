@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.3 — 2026-12-31
+
+- Rebind Local file references transferred to a replacement editor by `setText()` so `/prompt-ui preset` switches do not duplicate submitted references.
+- Keep Undo states coherent after text-file marker deletion and prevent discarded/failed markers from being restored as submittable literal tokens.
+- Protect literal `[paste #N ...]` text from Pi native paste-marker expansion in Editable/Wrapped/Inline modes.
+- Prevent same-chunk trailing Enter/Esc from being replayed as editor input after menu selection; queue printable keys even when the paste menu overlay is focused.
+- Sanitize Tab and C0/C1/bidi control characters in Local file preview cards without changing saved file bytes.
+- Allow `/prompt-attach discard-unconfirmed` in paste-only mode and document Pi public editor normalization and literal-token protections.
+- Test suite: 953 unit tests (1 skipped).
+
 ## 0.8.2 — 2026-12-31
 
 - Reject legacy `/prompt-attach send` and editor pure-image send before snapshot reservation whenever any Local file attachment exists, preserving the draft and all attachments and guiding the user to submit via Enter.

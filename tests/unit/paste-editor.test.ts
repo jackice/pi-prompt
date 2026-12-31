@@ -53,11 +53,22 @@ describe("BandEditor paste menu integration", () => {
 
   it("菜单打开时独立到达的可打印键也进入队列，菜单键仍交还 overlay", () => {
     const { editor, menu } = setup(true);
+    (editor as unknown as { tui: { hasOverlay: () => boolean } }).tui.hasOverlay = () => true;
     expect(editor.preflightTerminalInput("X")).toEqual({ consume: true });
     expect(menu.enqueueInput).toHaveBeenCalledExactlyOnceWith("X");
     expect(editor.getText()).toBe("");
     expect(editor.preflightTerminalInput("\r")).toBeUndefined();
     expect(editor.preflightTerminalInput("\x1b[B")).toBeUndefined();
+  });
+
+  it("菜单打开后同块尾随 Enter 不进入 FIFO，不触发自动提交", () => {
+    const { editor, menu } = setup();
+    vi.mocked(menu.open).mockImplementation(() => true);
+    const text = Array.from({ length: 50 }, (_, index) => `line ${index}`).join("\n");
+    editor.handleInput(frame(text) + "\r");
+    expect(menu.open).toHaveBeenCalledTimes(1);
+    expect(menu.enqueueInput).not.toHaveBeenCalledWith("\r");
+    expect(editor.getText()).toBe("");
   });
 
   it("菜单打开后同块尾随普通输入进入菜单队列，不先写入编辑器", () => {
@@ -297,6 +308,55 @@ describe("BandEditor text-file markers", () => {
       },
     });
   }
+
+  it("宿主转移展开文本后重新绑定 Local file，不重复写入引用", () => {
+    const items = [{ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF }];
+    const oldEditor = fileEditor(items);
+    oldEditor.setText("请分析");
+    oldEditor.syncAttachments();
+    const transferred = oldEditor.getExpandedText();
+    const newEditor = fileEditor(items);
+    newEditor.setText(transferred);
+    expect(newEditor.getText()).toBe("请分析▧ #1");
+    const submit = vi.fn();
+    newEditor.onSubmit = submit;
+    newEditor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("请分析" + REF);
+  });
+
+  it("删除文本文件 marker 后单次 Undo 的显示文本与模型文本一致", () => {
+    const items = [{ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF }];
+    const editor = fileEditor(items);
+    editor.syncAttachments();
+    editor.handleInput("\x7f");
+    expect(editor.getText()).toBe("");
+    editor.handleInput("\x1f");
+    expect(editor.getText()).toBe("▧");
+    expect(editor.attachmentText()).toBe("▧");
+    expect(items).toEqual([]);
+  });
+
+  it("不可恢复的文本文件 marker 经 Undo 不留下可提交字面 marker", () => {
+    const items = [{ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF }];
+    const editor = fileEditor(items);
+    editor.syncAttachments();
+    editor.handleInput("\x7f");
+    for (let index = 0; index < 8; index++) editor.handleInput("\x1f");
+    expect(editor.attachmentText()).not.toContain("▧ #1");
+    expect(editor.attachmentText()).not.toContain(REF);
+  });
+
+  it("字面 [paste #N ...] 文本在 Editable 与 Wrapped 中不被宿主展开或重复", () => {
+    const items: Array<{ id: string; ordinal: number; status: string; kind?: string; reference?: string }> = [];
+    const editor = fileEditor(items);
+    const inline = Array.from({ length: 12 }, (_, index) => `line-${index}`).join("\n");
+    editor.applyPasteMode("inline", inline);
+    editor.applyPasteMode("editable", "literal [paste #1 +12 lines] keeps");
+    const submit = vi.fn();
+    editor.onSubmit = submit;
+    editor.handleInput("\r");
+    expect(submit).toHaveBeenCalledExactlyOnceWith(inline + "literal [paste #1 +12 lines] keeps");
+  });
 
   it("文本文件 marker 不经过媒体剥离，提交时展开为唯一序列化引用", () => {
     const items = [{ id: "f1", ordinal: 1, status: "ready", kind: "text-file", reference: REF }];

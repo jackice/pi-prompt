@@ -51,6 +51,9 @@ test("禁用附件但启用粘贴时安装独立文本预览widget，管理命�
   expect(h.setWidget).toHaveBeenCalledWith("pi-prompt:attachments", expect.any(Function), { placement: "aboveEditor" });
   await h.command("add a.png");
   expect(h.notify.mock.calls.at(-1)?.[0]).toContain("未启用");
+  h.notify.mockClear();
+  await h.command("discard-unconfirmed");
+  expect(h.notify).not.toHaveBeenCalled();
   h.emit("session_shutdown");
 });
 
