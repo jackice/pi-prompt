@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2 — 2026-12-31
+
+- Reject legacy `/prompt-attach send` and editor pure-image send before snapshot reservation whenever any Local file attachment exists, preserving the draft and all attachments and guiding the user to submit via Enter.
+- Pass paste-specific compact help through `ChoiceListView.compactHelp` and require `@jackice/pi-ui ^0.11.13` so generic UI components stay free of paste business wording.
+- Align the producer-side 2048-byte UTF-8 path contract with the Sources `file://` URI encoding allowance through a shared long-path fixture.
+- Test suite: 947 unit tests (1 skipped).
+
 ## 0.8.0 — 2026-12-30
 
 - Add long-text paste handling with configurable 50-line / 8192-byte threshold and a four-mode menu: wrapped block, local file, inline collapsed native paste, and editable full text. Esc always falls back to inline; Enter only confirms the menu.

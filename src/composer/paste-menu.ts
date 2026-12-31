@@ -33,6 +33,7 @@ export const PASTE_COMPACT_LABELS: Readonly<Record<PasteMode, string>> = {
 };
 
 const PASTE_HELP = "↑↓ Select · Enter Confirm · Esc Paste inline";
+const PASTE_COMPACT_HELP = "↑↓ Select · Enter · Esc Inline";
 
 export interface PasteEditor {
   applyPasteMode(mode: PasteMode, text: string): void;
@@ -452,6 +453,7 @@ export class PasteMenuComponent implements Component {
       items: this.items(compact),
       selectedId: PASTE_MODES[this.selected]!,
       help: PASTE_HELP,
+      compactHelp: PASTE_COMPACT_HELP,
       ascii: this.ascii,
       ...(viewportRows === undefined ? {} : { viewportRows }),
     };

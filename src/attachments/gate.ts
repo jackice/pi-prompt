@@ -14,7 +14,7 @@ export type AttachmentGateDecision =
   | { allow: true; mode: "native" | "text" | "inline" }
   | {
       allow: false;
-      reason: "reserved" | "failed" | "not_ready" | "no_vision" | "busy" | "follow_up" | "inline_text" | "empty";
+      reason: "reserved" | "failed" | "not_ready" | "no_vision" | "busy" | "follow_up" | "inline_text" | "inline_text_file" | "empty";
       message: string;
     };
 
@@ -69,6 +69,13 @@ export function decideAttachmentGate(input: AttachmentGateInput): AttachmentGate
         allow: false,
         reason: "inline_text",
         message: "纯图发送需要空编辑器；正文或附件已保留，请清空正文后重试。",
+      };
+    }
+    if (input.items.some((item) => item.kind === "text-file")) {
+      return {
+        allow: false,
+        reason: "inline_text_file",
+        message: "存在 Local file 附件：不能使用纯图发送；请按 Enter 通过正文引用提交，草稿与附件已保留。",
       };
     }
     return { allow: true, mode: "inline" };

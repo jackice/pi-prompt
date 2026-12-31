@@ -402,4 +402,29 @@ describe("text-file attachment submission", () => {
     expect(f.restoreDraft).toHaveBeenCalledExactlyOnceWith(snapshot);
     expect(f.store.list().every(item => item.status === "ready")).toBe(true);
   });
+
+  it("R01/R02/R03: 纯图发送入口存在 Local file 时在 snapshotReady 前拒绝，保留全部附件且不错误确认", async () => {
+    const f = await fixture();
+    const fileFixture = await f.addFile();
+    expect(f.submission.sendInline(f.ctx)).toBe(false);
+    expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
+    expect(f.store.list()).toEqual([expect.objectContaining({ id: fileFixture.id, kind: "text-file", status: "ready" })]);
+    expect(f.ctx.ui.notify).toHaveBeenLastCalledWith(expect.stringMatching(/Enter|正文/), "warning");
+    expect(f.submission.status()).toContain("空闲");
+    f.submission.send(f.ctx);
+    expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
+    expect(f.store.list()).toEqual([expect.objectContaining({ id: fileFixture.id, kind: "text-file", status: "ready" })]);
+
+    const mixed = await fixture();
+    mixed.store.add("image.png");
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const mixedFile = await mixed.addFile();
+    expect(mixed.submission.sendInline(mixed.ctx)).toBe(false);
+    expect(mixed.pi.sendUserMessage).not.toHaveBeenCalled();
+    expect(mixed.store.list().map(item => item.status)).toEqual(["ready", "ready"]);
+    await mixed.persist([{ type: "text", text: "image only" }, image]);
+    await mixed.submission.reconcile(mixed.ctx);
+    expect(mixed.store.list().map(item => item.status)).toEqual(["ready", "ready"]);
+    expect(mixed.store.list().find(item => item.id === mixedFile.id)?.status).toBe("ready");
+  });
 });

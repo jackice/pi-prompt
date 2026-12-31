@@ -46,6 +46,24 @@ describe("pi-prompt.pastes v1 validation", () => {
     expect(isPasteAttachmentEntry(entry({ files: [{ id: ID, path: PATH, title: "x", sha256: HASH, bytes: 1, lines: 1, reference: REF }] }, {}))).toBe(true);
   });
 
+  it("R07: 接受 2048 字节内中文长路径引用并拒绝超过路径预算", () => {
+    const longRoot = `/tmp/${"中文目录/".repeat(60)}agent/attachments/pastes`;
+    const longPath = `${longRoot}/${"a".repeat(64)}/${ID}.md`;
+    expect(Buffer.byteLength(longPath, "utf8")).toBeLessThanOrEqual(2048);
+    const longRef = serializePasteReference(ID, longPath);
+    const longEntry = entry({}, { path: longPath, reference: longRef });
+    expect(isPasteAttachmentEntry(longEntry)).toBe(true);
+    expect(buildPasteAttachmentEntry({
+      userEntryId: "user-1",
+      snapshot: { attachmentIds: [ID], mediaIds: [], fileIds: [ID], images: [], files: [] },
+      drafts: [draft({ path: longPath, reference: longRef })],
+      finalContent: `分析 ${longRef}`,
+    })).toBeDefined();
+    const overPath = `/tmp/${"中".repeat(700)}/${ID}.md`;
+    expect(Buffer.byteLength(overPath, "utf8")).toBeGreaterThan(2048);
+    expect(() => serializePasteReference(ID, overPath)).toThrow();
+  });
+
   it("拒绝 >32 文件、>64KiB 记录与错误 userEntryId", () => {
     const files = Array.from({ length: 33 }, (_, index) => {
       const id = `${String(index + 1).padStart(8, "0")}-1111-4111-8111-111111111111`;

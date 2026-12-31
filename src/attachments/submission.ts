@@ -350,6 +350,7 @@ export class AttachmentSubmission {
   }
 
   send(ctx: ExtensionContext): void {
+    if (this.#rejectInlineTextFile(ctx)) return;
     if (ctx.ui.getEditorText() !== "") {
       this.#notify(ctx, "纯图发送需要空编辑器和空闲互动会话；原文字与附件草稿已保留。 ");
       return;
@@ -363,6 +364,7 @@ export class AttachmentSubmission {
       this.#notify(ctx, "该批附件仍待确认，禁止再次发送；请核对历史或人工 discard。 ");
       return false;
     }
+    if (this.#rejectInlineTextFile(ctx)) return false;
     const decision = this.checkGate(ctx, { mode: "inline", hasText: false, hasMarkers: true });
     if (!decision.allow) {
       this.#notify(ctx, decision.message);
@@ -383,6 +385,12 @@ export class AttachmentSubmission {
       this.#unconfirmed(attempt);
       this.#notify(ctx, "提交状态未确认，附件仍保留；不会自动重发。 ");
     }
+    return true;
+  }
+
+  #rejectInlineTextFile(ctx: ExtensionContext): boolean {
+    if (!this.store.list().some((item) => item.kind === "text-file")) return false;
+    this.#notify(ctx, "存在 Local file 附件：不能使用纯图发送；请按 Enter 通过正文引用提交，草稿与附件已保留。");
     return true;
   }
 

@@ -67,6 +67,8 @@ Wrapped 边界为独立成行的 `--- BEGIN ATTACHMENT paste-<uuid> ---` / `--- 
 - 根目录：`<getAgentDir()>/attachments/pastes/<sha256(sessionId)>/<uuid>.md`。
 - 目录 0700、文件 0600；独占临时文件完整写入后同目录原子发布，不覆盖既有文件；拒绝 symlink、非普通文件与越界路径。
 - 单文件上限 8 MiB；单草稿最多 32 个文本文件；失败回退 Inline 并保留原文，不留下可提交的失败 chip。
+- 存在任何 Local file 附件时，`/prompt-attach send` 与编辑器纯图发送入口均在预留快照前拒绝，保留正文和全部附件，并提示通过 Enter 正常提交。
+- 文件路径与引用按原始 UTF-8 2048 字节上限校验；Sources 侧允许对应 `file://` URI 的百分号编码膨胀，但继续约束 envelope 16 KiB 预算。
 - 唯一引用格式：
 
 ```text
